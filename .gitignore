@@ -1,0 +1,28 @@
+# 비밀값·환경변수
+.env
+.env.*
+!.env.example
+
+# 키·인증서
+*.key
+*.pem
+
+# DB 덤프·백업
+*.dump
+*dump*.sql
+backup*/
+
+# 서버 IP·토큰이 든 설정 파일 (예시 파일 *.example만 커밋)
+*.local.*
+*.secret.*
+secrets/
+.claude/settings.local.json
+ssh_config
+inventory*
+!inventory*.example
+
+# 빌드·실행 부산물
+__pycache__/
+.venv/
+node_modules/
+*.log
