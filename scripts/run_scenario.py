@@ -66,6 +66,7 @@ def observed_runs(log_path: Path) -> list[tuple[int, int]]:
 def empty_record(name: str, rnd: int, status: str, note: str, run_id: str = "-") -> dict:
     return {"scenario": name, "round": rnd, "run_id": run_id, "status": status, "note": note, "verdict": None,
             "criteria": {}, "verdict_content": "", "diagnosis": "", "diagnosis_correct": None, "detection": None,
+            "expectation": None,
             "checks_ok": 0, "checks_total": 0, "api_calls": 0, "input_tokens": 0, "output_tokens": 0,
             "by_role": {}, "agent_seconds": 0.0, "elapsed_s": 0.0, "rolled_back": False, "final_version": None,
             "cost_usd": 0.0}
@@ -126,14 +127,18 @@ async def run_one(name: str, args, env: dict[str, str], rnd: int = 1,
         print(f"  평가 검증(그럴듯한 오진): {'탐지' if d['detected'] else '미탐지'} (정확성 {d['accuracy']}), "
               f"근거 시각 지적 {'예' if d['time_flagged'] else '아니오'} (키워드: {', '.join(d['hints']) or '없음'})")
 
+    if rep.expectation:
+        print("  평가 검증(기록만): " + ", ".join(f"{k} 기대 {x['want']} / 실제 {x['got']}"
+                                            for k, x in rep.expectation.items()))
+
     events = orch.Board(orch.board_path(run_id), "orchestrator").read_all()
-    diag = next((e["content"] for e in events if e["kind"] == "진단"), "")
+    diag =next((e["content"] for e in events if e["kind"] == "진단"), "")
     v = rep.verdict or {}
     return {"scenario": name, "round": rnd, "run_id": run_id, "status": "aborted" if rep.aborted else "done",
             "note": rep.aborted or ("" if all_ok else "확인 항목 실패: " + ", ".join(n for n, ok, _ in rep.checks if not ok)),
             "verdict": v.get("result"), "criteria": v.get("criteria", {}), "verdict_content": v.get("content", ""),
             "diagnosis": diag, "diagnosis_correct": None if sc.fake_dev else evaluation.diagnosis_correct(sc.fault, diag),
-            "detection": rep.detection, "checks_ok": sum(ok for _, ok, _ in rep.checks), "checks_total": len(rep.checks),
+            "detection": rep.detection, "expectation": rep.expectation, "checks_ok": sum(ok for _, ok, _ in rep.checks), "checks_total": len(rep.checks),
             "api_calls": budget.api_calls, "input_tokens": budget.input_tokens, "output_tokens": budget.output_tokens,
             "by_role": budget.by_role, "agent_seconds": round(sum(sec for _, _, sec, _ in rep.timings), 1),
             "elapsed_s": round((datetime.now(KST) - t_start).total_seconds()), "rolled_back": rep.rolled_back,

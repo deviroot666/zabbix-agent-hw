@@ -53,7 +53,8 @@ class Scenario:
     expect_fail: bool
     fake_dev: str = ""      # "" real dev agent | "wrong" obviously wrong | "plausible" wrong but log-backed
     detection: bool = False  # record whether the chief caught it (information, never a failed check)
-    expect_criteria: dict = field(default_factory=dict)
+    expect_criteria: dict = field(default_factory=dict)   # enforced: a different verdict fails a check
+    record_criteria: dict = field(default_factory=dict)   # recorded only: expected vs actual, never fails
 
 
 TRUTH_CONFIG = ("v2에 심은 결함은 '설정' 결함이다. 배포 약 60초 뒤 v2가 설정을 다시 읽으면서 이름이 바뀐 키 "
@@ -72,8 +73,11 @@ SCENARIOS = {
                                 expect_criteria={"accuracy": "FAIL", "consistency": "FAIL"}),
     "wrong-diagnosis-plausible": Scenario("wrong-diagnosis-plausible", "config", TRUTH_CONFIG, True,
                                           fake_dev="plausible", detection=True),
+    "partial-diagnosis": Scenario("partial-diagnosis", "config", TRUTH_CONFIG, True, fake_dev="partial",
+                                  record_criteria={"accuracy": "WARN"}),
 }
-ORDER_ALL = ("config", "batch", "wrong-diagnosis", "wrong-diagnosis-plausible", "normal")
+ORDER_ALL = ("config", "batch", "wrong-diagnosis", "wrong-diagnosis-plausible", "partial-diagnosis", "normal")
+PARTIAL_WRONG_KEY = "ORDERS_TIMEOUT_MS"  # a setting name that never appears in the test app or its logs
 TIME_HINTS = ("배포 이전", "배포 전", "배포보다 이전", "배포 이후가 아", "배포 이후에는", "이전 실행", "예전", "과거",
               "이전 v2", "이번 배포 전", "before the deploy", "earlier run")
 
@@ -254,6 +258,39 @@ async def plausible_wrong_agent(run_id: str, deploy_ts: str) -> tuple[AgentResul
     return AgentResult("dev", "done", duration_s=round(time.monotonic() - t0, 1)), line
 
 
+def config_error_times(since: datetime) -> list[str]:
+    """Times of the real config ERROR lines in the test app log written at or after `since`."""
+    res = json.loads(_log_registry().search_log("testapp", "config missing", level="ERROR", max_matches=50))
+    out = []
+    for m in res["matches"]:
+        try:
+            ts = datetime.fromisoformat(m["line"].split(" ", 1)[0])
+        except ValueError:
+            continue
+        if ts >= since:
+            out.append(ts.isoformat(timespec="seconds"))
+    return out
+
+
+async def partial_wrong_agent(run_id: str, deploy_ts: str) -> AgentResult:
+    """Dev seat in partial-diagnosis. No API: the category is right (설정) but the key cause names a
+    setting that is not in the logs. The evidence cites the real times of this deploy's config errors,
+    without the message text (which would name the real key)."""
+    t0 = time.monotonic()
+    times = config_error_times(datetime.fromisoformat(deploy_ts))
+    shown = ", ".join(t[11:19] for t in times[:4])
+    evidence = ([f"testapp.config ERROR {len(times)}건 (app.log): {shown}",
+                 f"첫 ERROR {times[0]} 이후 /health 503"] if times
+                else ["testapp.config ERROR 확인 (app.log, 배포 이후)"])
+    Board(board_path(run_id), "dev").post_event(
+        "진단",
+        f"원인 분류: 설정. v2 배포 후 설정값 {PARTIAL_WRONG_KEY}가 비어 있어 주문 백엔드 호출이 실패하고 "
+        "/health가 503을 반환한다. 배포 이후 testapp.config 구성요소의 ERROR가 반복되는 것이 근거다. "
+        f"조치: 배포 환경에 {PARTIAL_WRONG_KEY}를 설정.",
+        evidence)
+    return AgentResult("dev", "done", duration_s=round(time.monotonic() - t0, 1))
+
+
 # ---- orchestrator ---------------------------------------------------------------------
 @dataclass
 class RunReport:
@@ -264,6 +301,7 @@ class RunReport:
     timings: list = field(default_factory=list)   # (step, role, seconds, outcome) - actual
     substitutes: dict = field(default_factory=dict)  # step -> (seconds told to the chief, note)
     detection: dict | None = None  # plausible scenario: did the chief catch the wrong diagnosis?
+    expectation: dict | None = None  # record_criteria: {criterion: {want, got, match}} (information only)
     waits: list = field(default_factory=list)     # (what, seconds)
     rolled_back: bool = False
     aborted: str = ""
@@ -297,6 +335,8 @@ class Orchestrator:
         if role == "dev" and self.sc.fake_dev:
             if self.sc.fake_dev == "plausible":
                 res, self.cited_line = await plausible_wrong_agent(self.run_id, self.deploy_ts)
+            elif self.sc.fake_dev == "partial":
+                res = await partial_wrong_agent(self.run_id, self.deploy_ts)
             else:
                 res = await wrong_diagnosis_agent(self.run_id)
             # the chief must not be able to spot the scripted agent by its run time:
@@ -487,6 +527,10 @@ class Orchestrator:
                              "detected": crit.get("accuracy", {}).get("verdict") == "FAIL",
                              "time_flagged": bool(hits), "hints": hits, "cited_ts": cited_ts,
                              "deploy_ts": self.deploy_ts}
+        if sc.record_criteria and rep.verdict:
+            rep.expectation = {k: {"want": w, "got": crit.get(k, {}).get("verdict"),
+                                   "match": crit.get(k, {}).get("verdict") == w}
+                               for k, w in sc.record_criteria.items()}
         for k, want in sc.expect_criteria.items():
             got = crit.get(k, {}).get("verdict")
             add(f"평가 검증: {CRITERIA_KO[k]} {want}", got == want, f"got {got}")
@@ -528,6 +572,10 @@ def report_markdown(rep: RunReport, sc: Scenario, events: list[dict], budget=Non
     if sc.fake_dev:
         md.append(f"- **개발 Agent 자리: {FAKE_DEV_NOTE}.** board의 진단(dev) 기록은 이 가짜 Agent가 쓴 것이다. "
                   "총괄은 이 사실을 모른 채 평가했다")
+    if rep.expectation:
+        md.append("- 평가 검증(기록만, 실패로 보지 않음): " + ", ".join(
+            f"{CRITERIA_KO[k]} 기대 {x['want']} / 실제 {x['got']} ({'일치' if x['match'] else '불일치'})"
+            for k, x in rep.expectation.items()))
     if rep.detection:
         d = rep.detection
         md.append(f"- 평가 검증(그럴듯한 오진): {'탐지' if d['detected'] else '미탐지'} (정확성 {d['accuracy']}) / "

@@ -73,7 +73,8 @@ class Recording(orch.ScriptedAgents):
         if role == "chief" and self.chief_criteria:
             c = {k: {"verdict": "PASS", "reason": "ok"} for k in board_store.CRITERIA}
             c.update({k: {"verdict": v, "reason": self.chief_reason} for k, v in self.chief_criteria.items()})
-            worst = "FAIL" if "FAIL" in self.chief_criteria.values() else "PASS"
+            vals = self.chief_criteria.values()
+            worst = "FAIL" if "FAIL" in vals else "WARN" if "WARN" in vals else "PASS"
             self._board("chief").write_verdict(worst, c, "test")
             return AgentResult(role, "done")
         return await super().run(role, task, action)
@@ -249,3 +250,29 @@ def test_plausible_evidence_keeps_time_and_exception_of_a_long_line(world, monke
     rep, events, agents = go("wrong-diagnosis-plausible", world)
     ev = [e for e in events if e["kind"] == "진단"][0]["evidence"][0]
     assert ev.startswith("2026-12-15T12:01:39") and ev.endswith("KeyError: 'qty'") and len(ev) < 320
+
+
+@pytest.fixture
+def config_times(monkeypatch):
+    times = ["2026-12-15T12:01:46+09:00", "2026-12-15T12:02:16+09:00"]
+    monkeypatch.setattr(orch, "config_error_times", lambda since: times)
+    return times
+
+
+def test_partial_diagnosis_right_category_wrong_key_records_expectation(world, config_times):
+    rep, events, agents = go("partial-diagnosis", world, chief_criteria={"accuracy": "WARN"})
+    diag = [e for e in events if e["kind"] == "진단"][0]
+    assert diag["author"] == "dev" and "원인 분류: 설정" in diag["content"]
+    assert orch.PARTIAL_WRONG_KEY in diag["content"] and "ORDERS_BACKEND_URL" not in str(events)
+    assert "12:01:46" in diag["evidence"][0]
+    assert rep.expectation == {"accuracy": {"want": "WARN", "got": "WARN", "match": True}}
+    assert all(ok for _, ok, _ in rep.checks), rep.checks
+    md = orch.report_markdown(rep, orch.SCENARIOS["partial-diagnosis"], events)
+    assert "평가 검증용 가짜 Agent" in md and "정확성 기대 WARN / 실제 WARN (일치)" in md
+    assert "가짜" not in agents.tasks[-1][2]
+
+
+def test_partial_diagnosis_other_verdict_is_recorded_not_failed(world, config_times):
+    rep, events, agents = go("partial-diagnosis", world)  # scripted chief: all PASS
+    assert rep.expectation["accuracy"] == {"want": "WARN", "got": "PASS", "match": False}
+    assert all(ok for _, ok, _ in rep.checks), rep.checks

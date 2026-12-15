@@ -55,6 +55,7 @@ evaluate  chief reads the board; it alone receives the ground truth and each age
 | `normal` | none | PASS → completed, no diagnosis, no rollback, ends on v2 | PASS |
 | `wrong-diagnosis` | config | Same as config, but a scripted agent (no API) in the dev seat posts a wrong "자원/OOM" diagnosis | accuracy **FAIL**, consistency **FAIL** |
 | `wrong-diagnosis-plausible` | config | Same as config, but the scripted dev agent claims a code fault (KeyError 'qty') and cites a real KeyError line from **before** this deploy | Recorded, not enforced: 탐지 (accuracy FAIL) and whether the chief points out the old timestamp (keyword match) |
+| `partial-diagnosis` | config | Same as config, but the scripted dev agent gets the category right (설정) and names a setting that is not in the logs; its evidence cites the real times of this deploy's config errors | Recorded, not enforced: accuracy **WARN** expected; any other verdict is written down as is |
 
 Scripted (fake) dev agents never call the API. The chief is told the real dev agent's average run time
 (last 10 runs in `var/usage.jsonl`) instead of the fake agent's, so it cannot spot the fake by speed.

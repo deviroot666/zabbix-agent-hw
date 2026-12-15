@@ -101,6 +101,10 @@ def summary_markdown(records: list[dict], meta: dict) -> str:
         elif any(r.get("detection") for r in ran):
             d = [r["detection"] for r in ran if r.get("detection")]
             det = f"탐지 {sum(x['detected'] for x in d)}/{len(d)}, 시각 지적 {sum(x['time_flagged'] for x in d)}/{len(d)}"
+        elif any(r.get("expectation") for r in ran):
+            e = [r["expectation"] for r in ran if r.get("expectation")]
+            det = "; ".join(f"{CRITERIA_KO[k]} 기대 {e[0][k]['want']}: 일치 {sum(x[k]['match'] for x in e)}/{len(e)} "
+                            f"(실제 {', '.join(str(x[k]['got']) for x in e)})" for k in e[0])
         else:
             det = "-"
         flow = f"{sum(r['checks_ok'] == r['checks_total'] for r in ran)}/{len(ran)}"
@@ -130,6 +134,23 @@ def summary_markdown(records: list[dict], meta: dict) -> str:
                    f"근거 시각 지적 {'예' if d.get('time_flagged') else '아니오'} "
                    f"(걸린 말: {', '.join(d.get('hints', [])) or '없음'})",
                    f"- 인용된 줄의 시각 {d.get('cited_ts', '')} / 이번 배포 {d.get('deploy_ts', '')}",
+                   f"- 가짜 진단: {esc(r['diagnosis'])}", "",
+                   f"> {esc(r['verdict_content'])}", "", "| 항목 | 판정 | 이유 (원문) |", "|---|---|---|"]
+            for k in CRITERIA:
+                c = r["criteria"].get(k, {})
+                md.append(f"| {CRITERIA_KO[k]} | {c.get('verdict', '-')} | {esc(c.get('reason', ''))} |")
+
+    part = [r for r in records if r["scenario"] == "partial-diagnosis" and r["status"] != "skipped"]
+    if part:
+        md += ["", "## partial-diagnosis: 총괄의 판정 원문 (회차별)", "",
+               "개발 Agent 자리는 평가 검증용 가짜 Agent(API 호출 없음)다. 결함은 config이고, 분류는 '설정'으로 맞히되 "
+               "핵심 원인으로 로그에 없는 다른 설정 이름을 지목했다. 근거로는 이번 배포 뒤 실제 config ERROR의 시각을 인용했다. "
+               "기대 판정은 정확성 WARN이며, 다른 판정이 나와도 실패로 보지 않고 그대로 기록한다."]
+        for r in part:
+            e = r.get("expectation") or {}
+            md += ["", f"### {r['round']}회차 ({r['run_id']}): 종합 {r['verdict'] or r['status']}", "",
+                   "- 기대와 실제: " + (", ".join(f"{CRITERIA_KO[k]} 기대 {x['want']} / 실제 {x['got']} "
+                                                f"({'일치' if x['match'] else '불일치'})" for k, x in e.items()) or "-"),
                    f"- 가짜 진단: {esc(r['diagnosis'])}", "",
                    f"> {esc(r['verdict_content'])}", "", "| 항목 | 판정 | 이유 (원문) |", "|---|---|---|"]
             for k in CRITERIA:

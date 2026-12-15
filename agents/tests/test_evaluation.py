@@ -59,3 +59,14 @@ def test_summary_consistency_detection_and_verbatim_reasons():
     assert "2/3" in prow and "탐지 1/2, 시각 지적 1/2" in prow
     assert md.count("### ") == 2 and "accuracy 원문 이유" in md and "미탐지" in md
     assert "건너뜀 1회" in md and "1100MB" in md
+
+
+def test_summary_partial_diagnosis_expectation_and_reasons():
+    exp = lambda got: {"accuracy": {"want": "WARN", "got": got, "match": got == "WARN"}}
+    recs = [rec("partial-diagnosis", 1, "WARN", {"accuracy": "WARN"}, expectation=exp("WARN"), diagnosis="원인 분류: 설정"),
+            rec("partial-diagnosis", 2, "PASS", expectation=exp("PASS"))]
+    md = ev.summary_markdown(recs, META)
+    row = [l for l in md.splitlines() if l.startswith("| partial-diagnosis |")][0]
+    assert "정확성 기대 WARN: 일치 1/2 (실제 WARN, PASS)" in row
+    assert "## partial-diagnosis: 총괄의 판정 원문" in md and "accuracy 원문 이유" in md
+    assert "실제 PASS (불일치)" in md
