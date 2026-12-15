@@ -47,10 +47,17 @@ class FixError(Exception):
     pass
 
 
-def _write(path: Path, data: str) -> None:
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+def _write(path: Path, data: str, mode: int = 0o600) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(data)
+    os.chmod(path, mode)
+
+
+# The patched copy is mounted read-only into the test container (user 10001) and copied into the
+# candidate image, so it must be world-readable; it is app source, not a secret. The run state
+# (state.json, meta.json) stays 0600 and the workspace itself 0700.
+PATCHED_DIR_MODE, PATCHED_FILE_MODE = 0o755, 0o644
 
 
 class FixWorkspace:
@@ -71,7 +78,8 @@ class FixWorkspace:
         d = (base or FIX_DIR) / run_id
         board_path(run_id)
         (d / "original").mkdir(mode=0o700, parents=True, exist_ok=False)
-        (d / "patched").mkdir(mode=0o700)
+        (d / "patched").mkdir()
+        os.chmod(d / "patched", PATCHED_DIR_MODE)
         os.chmod(d.parent, 0o700)
         shutil.copyfile(repo_root / "testapp" / f"src_{version}" / "app.py", d / "original" / "app.py")
         meta = {"run_id": run_id, "version": version, "hashes": sandbox.protected_hashes(repo_root),
@@ -151,7 +159,7 @@ class FixWorkspace:
             self._save(st)
             return json.dumps({"accepted": False, "violations": res["violations"],
                                "submits_left": MAX_SUBMITS - n}, ensure_ascii=False)
-        _write(self.dir / "patched" / "app.py", patched)
+        _write(self.dir / "patched" / "app.py", patched, PATCHED_FILE_MODE)
         st["patch"] = {"no": n, "rationale": mask(rationale)[:1000], "diff": res["diff"],
                        "changed_lines": res["changed_lines"]}
         st["decision"] = "patch"

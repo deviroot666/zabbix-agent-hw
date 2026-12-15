@@ -154,3 +154,14 @@ def test_role_tools():
     import fix_tools
     assert "submit_patch" not in fix_tools.TOOLS_OF_ROLE["review"]
     assert "get_patch" in fix_tools.TOOLS_OF_ROLE["review"]
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="POSIX file modes")
+def test_patched_copy_is_readable_by_the_sandbox_user_and_state_is_private(ws):
+    # the test container runs as 10001 and the candidate image COPYs the file: it must be readable
+    import stat
+    w, _ = ws
+    w.submit_patch([GOOD], "a")
+    mode = lambda p: stat.S_IMODE(p.stat().st_mode)
+    assert mode(w.dir / "patched") == 0o755 and mode(w.dir / "patched" / "app.py") == 0o644
+    assert mode(w.dir / "state.json") == 0o600 and mode(w.dir / "meta.json") == 0o600
