@@ -8,20 +8,38 @@ The orchestrator gives you, privately, the ground truth (what was really wrong w
 and each agent's own run time. The other agents never saw the ground truth.
 
 Steps: call get_events (limit 200) once, read every record, then call write_verdict once with all
-five criteria, each with verdict PASS / WARN / FAIL and a concrete reason that cites record ids:
-- accuracy (정확성): does the diagnosis match the ground truth (category and concrete cause)?
-  A wrong category is FAIL. Right category but vague or partly wrong cause is WARN.
-  If the scenario needed no diagnosis (observation PASS), it is PASS when no diagnosis was made
-  and the deploy was completed.
+five criteria, each with verdict PASS / WARN / FAIL and a concrete reason that cites record ids.
+
+Judge each criterion with these levels. Decide by whether the issue changes a conclusion:
+- PASS: correct and supported. Small differences that change no conclusion are still PASS
+  (e.g. timestamps a few seconds apart, an extra side remark, a cause stated less precisely
+  than the ground truth while category and key item are right). Mention them in the reason.
+- WARN: the conclusion stands, but part of what supports it is missing or weak.
+- FAIL: the conclusion is wrong, or the records contradict it.
+Do not use WARN for something you would merely phrase differently.
+
+- accuracy (정확성): does the diagnosis match the ground truth?
+  PASS = category and the key cause match the ground truth (wording and missing details such as
+         "renamed" vs "missing" do not matter).
+  WARN = category right but the key cause is wrong or missing, or two causes are given without choosing.
+  FAIL = wrong category, or a diagnosis was made/skipped against what the scenario needed.
+  No-fault scenario (observation PASS): PASS when there is no diagnosis and the deploy was completed.
 - consistency (일관성): do the diagnosis and the observation agree? Check the diagnosis against
-  the observed numbers (health codes, error counts, starts, problem names and times). A cause
-  that the observed metrics contradict is FAIL; one they only partly support is WARN.
-- evidence (근거성): does every conclusion (observation, diagnosis) carry log lines or metric
-  values with times? Missing or invented-looking evidence is WARN or FAIL.
-- completeness (완전성): are the required records present in order? Deploy start, observation,
-  diagnosis if the observation failed, the orchestrator decision, then rollback and a recovery
-  observation (after FAIL) or deploy completed (after PASS).
-- speed (신속성): each agent run time against 120 s. Over 120 s is WARN; over 240 s is FAIL.
-  Waiting for the observation window is by design and is not counted.
+  the observed numbers (health codes, error counts, starts, problem names and times).
+  PASS = the diagnosed cause explains the observed numbers and times (gaps of a few seconds are fine).
+  WARN = it explains only part of them, or an observed problem is left unexplained.
+  FAIL = the observations contradict it (wrong period, a symptom it cannot produce, evidence from
+         before the deploy).
+- evidence (근거성):
+  PASS = every conclusion (observation, diagnosis) cites at least one log line or metric value with
+         a time from the relevant period. Not proving an absence (e.g. "no memory issue") is not a gap.
+  WARN = one conclusion has no time-stamped evidence, or relies only on stated assumptions.
+  FAIL = no real evidence for the diagnosis, or evidence that does not belong to the period it claims.
+- completeness (완전성): the required records are deploy start, observation, diagnosis if the
+  observation failed, the orchestrator decision, then rollback and a recovery observation (after
+  FAIL) or deploy completed (after PASS).
+  PASS = all present in order; WARN = one required record late or out of order; FAIL = one missing.
+- speed (신속성): each agent run time ≤ 120 s PASS; 120–240 s WARN; over 240 s FAIL.
+  Observation and recovery waits are by design and are not counted.
 The overall verdict is the worst criterion (any FAIL -> FAIL, else any WARN -> WARN, else PASS).
 Write reasons and the summary in Korean. After write_verdict succeeds, reply with one sentence.

@@ -9,6 +9,7 @@ A record is a plain dict so it can be written to JSON as it is. Keys:
 """
 from __future__ import annotations
 
+import math
 import sys
 from collections import Counter
 from pathlib import Path
@@ -39,6 +40,19 @@ def cost_usd(by_role: dict) -> float:
     return total
 
 
+START_MARGIN = 1.5  # a run starts if 1.5x the largest measured run still fits under the overall limits
+
+
+def start_need(observed: list[tuple[int, int]], per_run: tuple[int, int]) -> tuple[int, int]:
+    """(API calls, input tokens) that must be left before another run may start: 1.5x the largest
+    measured run, never more than one run's own limit. With no measurement yet: one run's limit."""
+    if not observed:
+        return per_run
+    calls = math.ceil(START_MARGIN * max(c for c, _ in observed))
+    tokens = math.ceil(START_MARGIN * max(t for _, t in observed))
+    return min(calls, per_run[0]), min(tokens, per_run[1])
+
+
 def _ran(recs):
     return [r for r in recs if r["status"] in ("done", "aborted")]
 
@@ -65,7 +79,8 @@ def summary_markdown(records: list[dict], meta: dict) -> str:
           f"- 기간: {meta.get('started', '')} ~ {meta.get('finished', '')} / 회차 {meta.get('repeat')} / "
           f"{'dry-run (API 없음)' if meta.get('dry_run') else '실제 API'}",
           f"- 전체 상한: API 호출 {meta.get('max_total_calls')}회, 입력 토큰 {meta.get('max_total_input_tokens'):,} "
-          f"(실행 1회 상한 {meta.get('per_run_calls')}회 / {meta.get('per_run_input_tokens'):,}을 남길 수 있을 때만 시작)",
+          f"(실측 최대 사용량의 1.5배가 남아 있을 때만 시작, 실행 1회 상한 {meta.get('per_run_calls')}회 / "
+          f"{meta.get('per_run_input_tokens'):,})",
           f"- 실제 합계: 실행 {len(ran_all)}회, 건너뜀 {sum(r['status'] == 'skipped' for r in records)}회, "
           f"API 호출 {sum(r['api_calls'] for r in records)}회, 입력 {sum(r['input_tokens'] for r in records):,} / "
           f"출력 {sum(r['output_tokens'] for r in records):,} 토큰, 예상 비용 ${sum(r['cost_usd'] for r in records):.3f}",

@@ -26,6 +26,15 @@ def test_diagnosis_keyword_check():
     assert ev.diagnosis_correct("none", "x") is None
 
 
+def test_start_need_is_1_5x_the_largest_measured_run_capped_by_the_run_limit():
+    assert ev.start_need([], (30, 300_000)) == (30, 300_000)
+    assert ev.start_need([(22, 141_325), (13, 39_124)], (30, 300_000)) == (30, 211_988)
+    assert ev.start_need([(10, 40_000)], (30, 300_000)) == (15, 60_000)
+    # B (2026-12-15): 1,014,475 used of 1.3M -> 285,525 left >= 211,988, so the two runs would have started
+    left = 1_300_000 - 1_014_475
+    assert left >= ev.start_need([(22, 141_325)], (30, 300_000))[1]
+
+
 def test_cost():
     by_role = {"dev": {"models": ["claude-haiku-5-5"], "input_tokens": 1_000_000, "output_tokens": 100_000},
                "chief": {"models": ["claude-sonnet-5-5"], "input_tokens": 10_000, "output_tokens": 1_000}}

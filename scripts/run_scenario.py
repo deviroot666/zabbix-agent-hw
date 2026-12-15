@@ -47,6 +47,22 @@ def per_run_limits(env: dict[str, str]) -> tuple[int, int]:
     return int(env.get("SCENARIO_MAX_API_CALLS", "30")), int(env.get("SCENARIO_MAX_INPUT_TOKENS", "300000"))
 
 
+def observed_runs(log_path: Path) -> list[tuple[int, int]]:
+    """(api calls, input tokens) of earlier real scenario runs, from the orchestrator run_summary rows."""
+    out = []
+    if not log_path.exists():
+        return out
+    for line in log_path.read_text(encoding="utf-8").splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if r.get("type") == "run_summary" and r.get("agent") == "orchestrator" and r.get("dry_run") is False \
+                and isinstance(r.get("scenario_input_tokens"), int):
+            out.append((int(r.get("scenario_api_calls") or 0), r["scenario_input_tokens"]))
+    return out
+
+
 def empty_record(name: str, rnd: int, status: str, note: str, run_id: str = "-") -> dict:
     return {"scenario": name, "round": rnd, "run_id": run_id, "status": status, "note": note, "verdict": None,
             "criteria": {}, "verdict_content": "", "diagnosis": "", "diagnosis_correct": None, "detection": None,
@@ -55,12 +71,13 @@ def empty_record(name: str, rnd: int, status: str, note: str, run_id: str = "-")
             "cost_usd": 0.0}
 
 
-async def run_one(name: str, args, env: dict[str, str], rnd: int = 1) -> dict:
+async def run_one(name: str, args, env: dict[str, str], rnd: int = 1,
+                  limits: tuple[int, int] | None = None) -> dict:
     sc = orch.SCENARIOS[name]
     t_start = datetime.now(KST)
     run_id = f"{datetime.now(KST):%Y%m%d-%H%M%S}-{name}-{secrets.token_hex(2)}"
     infra = orch.RealInfra(env)
-    calls_cap, tokens_cap = per_run_limits(env)
+    calls_cap, tokens_cap = limits or per_run_limits(env)
     budget = ScenarioBudget(calls_cap, 4, tokens_cap)
     agents = orch.ScriptedAgents(infra, run_id) if args.dry_run else orch.RealAgents(env, run_id, budget)
     fake_s = orch.average_dev_seconds(LOG_PATH) if sc.fake_dev else orch.FAKE_DEV_DEFAULT_S
@@ -148,6 +165,7 @@ async def main() -> int:
             "per_run_calls": calls_cap, "per_run_input_tokens": tokens_cap, "mem_before_mb": mem_available_mb()}
     stamp = f"{datetime.now(KST):%Y%m%d-%H%M%S}"
     records: list[dict] = []
+    history = observed_runs(LOG_PATH)
     code = 0
 
     def write_summary() -> None:
@@ -166,15 +184,20 @@ async def main() -> int:
             continue
         used_calls = sum(r["api_calls"] for r in records)
         used_tokens = sum(r["input_tokens"] for r in records)
-        if not args.dry_run and (used_calls + calls_cap > max_calls or used_tokens + tokens_cap > max_tokens):
-            stop_reason = (f"전체 상한: 사용 {used_calls}회/{used_tokens:,} 토큰, 실행 1회 상한 "
-                           f"{calls_cap}회/{tokens_cap:,}을 더하면 {max_calls}회/{max_tokens:,} 초과")
+        left_calls, left_tokens = max_calls - used_calls, max_tokens - used_tokens
+        seen = history + [(r["api_calls"], r["input_tokens"]) for r in records if r["status"] in ("done", "aborted")]
+        need_calls, need_tokens = evaluation.start_need(seen, (calls_cap, tokens_cap))
+        if not args.dry_run and (left_calls < need_calls or left_tokens < need_tokens):
+            stop_reason = (f"전체 상한: 남은 {left_calls}회/{left_tokens:,} 토큰 < 시작 조건 "
+                           f"{need_calls}회/{need_tokens:,} (실측 최대 사용량의 1.5배)")
             print(f"\n건너뜀(상한): {stop_reason}")
             records.append(empty_record(n, rnd, "skipped", stop_reason))
             continue
+        # the run's own budget never goes past what is left, so the overall limits still hold
+        limits = (min(calls_cap, left_calls), min(tokens_cap, left_tokens))
         print(f"\n=== {rnd}회차 {n} ({len(records) + 1}/{len(plan)})")
         try:
-            records.append(await run_one(n, args, env, rnd))
+            records.append(await run_one(n, args, env, rnd, limits))
         except orch.StaleImages as e:
             print(f"시작하지 않음: 테스트 앱 이미지가 현재 코드와 다릅니다. {e}", file=sys.stderr)
             stop_reason, code = "테스트 앱 이미지가 현재 코드와 다름", 3
