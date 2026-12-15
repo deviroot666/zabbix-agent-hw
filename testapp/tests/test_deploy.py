@@ -99,3 +99,9 @@ def test_bad_fault_file_rejected_before_any_command(hist):
     with pytest.raises(DeployError):
         Deployer(fake, hist, sleep=lambda s: None, fault_file=fault_file).deploy("v2")
     assert fake.calls == []
+
+
+def test_rollback_with_fresh_history_goes_to_baseline_v1(hist):
+    fake = FakeDocker(running="v2")
+    rec = Deployer(fake, hist, sleep=lambda s: None).rollback()
+    assert rec["action"] == "rollback" and rec["from"] == "v2" and rec["to"] == "v1"

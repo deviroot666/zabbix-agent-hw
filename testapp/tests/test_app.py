@@ -93,3 +93,11 @@ def test_unknown_version_or_fault_rejected(tmp_path):
         testapp.App("v3", {}, log)
     with pytest.raises(SystemExit):
         testapp.App("v2", {"FAULT_MODE": "oom"}, log)
+
+
+def test_v2_without_fault_is_healthy(make):
+    a, clock, log = make("v2", "none")
+    clock.t += 3600
+    a.run_batch_once()
+    assert a.health() == (200, {"status": "ok", "version": "v2"})
+    assert a.orders()[0] == 200 and "ERROR" not in read(log)

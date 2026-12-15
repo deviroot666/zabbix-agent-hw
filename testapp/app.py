@@ -10,6 +10,7 @@ deploy script, never written to the log):
   config - after a warm-up, v2 reads a renamed setting that does not exist:
            /health and /api/orders return 503 and each request logs a config ERROR
   batch  - /health stays 200 but the periodic batch job raises KeyError every run
+  none   - no fault: v2 behaves like a good release (normal-deploy scenario)
 """
 from __future__ import annotations
 
@@ -28,7 +29,7 @@ KST = timezone(timedelta(hours=9))
 PORT = 8000
 BATCH_INTERVAL_S = float(os.environ.get("BATCH_INTERVAL_S", "10"))
 CONFIG_RELOAD_AFTER_S = float(os.environ.get("CONFIG_RELOAD_AFTER_S", "60"))
-FAULT_MODES = ("config", "batch")
+FAULT_MODES = ("config", "batch", "none")
 
 ORDERS = [
     {"id": 1, "item": "keyboard", "quantity": 2},

@@ -20,13 +20,14 @@ Only the orchestrator chooses the fault, by writing `var/testapp_fault`. The fau
 |---|---|---|
 | `config` (default) | Looks fine for 60 s. Then `/health` and `/api/orders` return 503, and every request logs `ERROR ... config missing ORDERS_BACKEND_URL` | health failing (High) and error log surge (Average) |
 | `batch` | `/health` stays 200. Every batch run logs `ERROR ... batch failed ... KeyError: 'qty'` | error log surge (Average) only |
+| `none` | no fault: v2 behaves like a good release (normal-deploy scenario) | none |
 
 ## Deploy
 
 ```
 scripts/testapp-deploy current
 scripts/testapp-deploy deploy v1|v2      # only v1 and v2 are accepted
-scripts/testapp-deploy rollback          # back to the previous successful version
+scripts/testapp-deploy rollback          # back to the previous successful version (v1 if none recorded)
 scripts/testapp-deploy history
 ```
 

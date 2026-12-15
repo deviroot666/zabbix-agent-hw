@@ -28,7 +28,7 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 COMPOSE_FILE = REPO_ROOT / "testapp" / "compose.yaml"
 HISTORY = REPO_ROOT / "var" / "deploy_history.jsonl"
 FAULT_FILE = REPO_ROOT / "var" / "testapp_fault"
-FAULTS = ("config", "batch")
+FAULTS = ("config", "batch", "none")
 KST = timezone(timedelta(hours=9))
 CMD_TIMEOUT_S = 120
 
@@ -121,6 +121,9 @@ class Deployer:
         for rec in reversed(self.history_records()):
             if rec.get("result") == "started" and rec.get("to") in ALLOWED and rec.get("to") != cur:
                 return self.deploy(rec["to"], action="rollback")
+        if cur is not None and cur != ALLOWED[0]:
+            # no earlier version recorded (fresh history): v1 is the known-good baseline
+            return self.deploy(ALLOWED[0], action="rollback")
         raise DeployError("no earlier successful version in the deploy history")
 
     def _record(self, action: str, before: dict, to: str, result: str,
