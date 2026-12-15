@@ -1,6 +1,6 @@
 # mcp/zabbix
 
-Zabbix 정보를 읽기 전용으로 제공하는 MCP 서버 (G2). MCP 공식 Python SDK(FastMCP), stdio 방식.
+Zabbix 정보를 읽기 전용으로 제공하는 MCP 서버 (G2). MCP 공식 Python SDK 2.x(MCPServer), stdio 방식.
 
 ## 실행
 MCP 클라이언트(Agent, `scripts/mcp_smoke.py`)가 자식 프로세스로 띄운다.
@@ -25,4 +25,4 @@ MCP 클라이언트(Agent, `scripts/mcp_smoke.py`)가 자식 프로세스로 띄
 | `get_host_status` | `host` (기본 `Zabbix server`) | `{host, monitored, in_maintenance, agent_passive, agent_active, interfaces:[{type, address, port, available, error}], open_problems}` |
 | `get_item_history` | `host`, `key`(정확한 키 또는 유일한 일부), `time_from`/`time_till` ISO8601 (기본 최근 60분, 최대 24시간), `limit` 기본 50·최대 500 | `{item:{itemid, name, key, value_type, units}, from, till, count, limit, truncated, values:[{clock, value}]}` |
 
-시각은 `DISPLAY_TZ`(기본 Asia/Seoul) 기준 ISO8601. 잘못된 입력·권한 없음·타임아웃은 MCP tool 오류(`isError`)로 돌려준다.
+시각은 `DISPLAY_TZ`(기본 Asia/Seoul) 기준 ISO8601. 잘못된 입력·권한 없음·타임아웃은 MCP tool 오류(`is_error`)로 돌려준다.

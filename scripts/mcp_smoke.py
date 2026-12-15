@@ -53,11 +53,11 @@ async def main() -> int:
                 r = await s.call_tool(name, args)
                 text = "\n".join(c.text for c in r.content if getattr(c, "type", "") == "text")
                 expect_error = i >= 4
-                ok = bool(r.isError) == expect_error
-                if i == 3 and not r.isError:
+                ok = bool(r.is_error) == expect_error
+                if i == 3 and not r.is_error:
                     ok = json.loads(text)["limit"] == 500
                 failures += 0 if ok else 1
-                print(f"\n== {name} {args} -> {'error' if r.isError else 'ok'} [{'PASS' if ok else 'FAIL'}]")
+                print(f"\n== {name} {args} -> {'error' if r.is_error else 'ok'} [{'PASS' if ok else 'FAIL'}]")
                 print(text[:1500])
     print(f"\nRESULT: {'PASS' if failures == 0 else f'FAIL ({failures})'}")
     return 0 if failures == 0 else 1

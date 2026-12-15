@@ -63,7 +63,7 @@ async def main(question: str) -> int:
         async with ClientSession(read, write) as session:
             await session.initialize()
             listed = await session.list_tools()
-            tools = [{"name": t.name, "description": t.description or "", "input_schema": t.inputSchema}
+            tools = [{"name": t.name, "description": t.description or "", "input_schema": t.input_schema}
                      for t in listed.tools]
             messages = [{"role": "user", "content": question}]
 
@@ -117,7 +117,7 @@ async def main(question: str) -> int:
                         r = await session.call_tool(block.name, block.input)
                         body = "\n".join(c.text for c in r.content if getattr(c, "type", "") == "text")
                         results.append({"type": "tool_result", "tool_use_id": block.id,
-                                        "is_error": bool(r.isError), "content": body[:TOOL_RESULT_MAX_CHARS]})
+                                        "is_error": bool(r.is_error), "content": body[:TOOL_RESULT_MAX_CHARS]})
                     except Exception as e:  # MCP transport failure: report it to the model
                         results.append({"type": "tool_result", "tool_use_id": block.id, "is_error": True,
                                         "content": f"tool failed: {type(e).__name__}"})

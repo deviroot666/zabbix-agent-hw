@@ -1,5 +1,6 @@
-# Direct dependencies. Exact versions installed on the server are frozen in requirements.lock.txt.
-anthropic
-mcp
-httpx
-pytest
+# Direct dependencies (major versions checked on 2026-12-15).
+# Exact versions installed on the server are frozen in requirements.lock.txt.
+anthropic>=2.21,<3
+mcp>=2.3,<3        # 2.x API: mcp.server.mcpserver.MCPServer, snake_case result fields
+httpx>=0.29,<1
+pytest>=9,<10

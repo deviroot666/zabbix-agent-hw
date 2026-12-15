@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import os
 
-from mcp.server.fastmcp import FastMCP
-from mcp.server.fastmcp.exceptions import ToolError
+from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 import tools
 from zabbix_api import ZabbixClient, ZabbixError
 
-server = FastMCP("zabbix")
+server = MCPServer("zabbix")
 _client: ZabbixClient | None = None
 
 
