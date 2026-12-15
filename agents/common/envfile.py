@@ -3,14 +3,23 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Mapping
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ENV_PATH = REPO_ROOT / ".env"
 
+# Only these settings may be overridden from the process environment
+# (e.g. AGENT_MAX_API_CALLS=1 for a limit test). Everything else, secrets included,
+# comes from the .env file only; other environment variables are ignored.
+OVERRIDABLE = frozenset(
+    {"AGENT_MODEL", "AGENT_MAX_API_CALLS", "AGENT_MAX_TOOL_CALLS", "DISPLAY_TZ", "ZABBIX_URL"}
+)
 
-def load_env(path: Path = ENV_PATH) -> dict[str, str]:
-    """Return values from the file without touching os.environ.
-    Existing environment variables win over the file."""
+
+def load_env(path: Path = ENV_PATH, environ: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Return settings from the file, then apply allowed overrides from the environment.
+    os.environ itself is never modified."""
+    environ = os.environ if environ is None else environ
     values: dict[str, str] = {}
     if path.exists():
         mode = path.stat().st_mode & 0o777
@@ -22,7 +31,7 @@ def load_env(path: Path = ENV_PATH) -> dict[str, str]:
                 continue
             k, v = line.split("=", 1)
             values[k.strip()] = v.strip()
-    for k in list(values):
-        if k in os.environ:
-            values[k] = os.environ[k]
+    for k in OVERRIDABLE:
+        if k in environ:
+            values[k] = environ[k]
     return values
