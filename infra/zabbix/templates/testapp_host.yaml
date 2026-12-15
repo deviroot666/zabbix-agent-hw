@@ -73,9 +73,9 @@ zabbix_export:
               value: lifecycle
           triggers:
             - name: 'testapp restarted repeatedly'
-              expression: 'sum(/testapp/log.count[/host/var/log/testapp/app.log,"STARTUP version=",,,skip],5m)>=2'
+              expression: 'sum(/testapp/log.count[/host/var/log/testapp/app.log,"STARTUP version=",,,skip],5m)>=3'
               priority: WARNING
-              description: 'The app started 2 or more times within 5 minutes (deploys or crash loop).'
+              description: 'The app started 3 or more times within 5 minutes (crash loop; one deploy plus one rollback stays below).'
       tags:
         - tag: scenario
           value: bad-deploy

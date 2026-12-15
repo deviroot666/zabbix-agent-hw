@@ -73,6 +73,6 @@ grep -c '^POSTGRES_PASSWORD=[A-Za-z0-9]\{32\}$' .env   # 1이면 정상 (값은 
 | health check failing | `count(/testapp/testapp.health.status,#2,"ne","200")=2` | High |
 | not responding | `nodata(/testapp/testapp.health.status,2m)=1` | High |
 | error log surge | `sum(/testapp/log.count[...," ERROR ",...],2m)>=3` | Average |
-| restarted repeatedly | `sum(/testapp/log.count[...,"STARTUP version=",...],5m)>=2` | Warning |
+| restarted repeatedly | `sum(/testapp/log.count[...,"STARTUP version=",...],5m)>=3` | Warning |
 
-The restart trigger also fires when a deploy and a rollback happen within 5 minutes. It clears 5 minutes after the last start.
+The restart trigger needs 3 starts within 5 minutes, so one deploy plus one rollback does not fire it.
