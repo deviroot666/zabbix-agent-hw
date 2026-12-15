@@ -101,10 +101,19 @@ def test_head_has_no_body(served):
     assert s == 200 and body == b""
 
 
-@pytest.mark.parametrize("host", ["evil.example:1", "127.0.0.1", "", "localhost:1"])
+@pytest.mark.parametrize("host", ["evil.example:1", "", "evil.example", "127.0.0.1.evil.example:8765",
+                                  "localhost.evil.example:8765", "10.0.0.1:8765", "127.0.0.1:99999",
+                                  "127.0.0.1:abc", "user@127.0.0.1:8765"])
 def test_host_header_checked(served, host):
     _, port, _ = served
     assert request(port, "/api/runs", host=host)[0] == 400
+
+
+@pytest.mark.parametrize("host", ["127.0.0.1:18765", "localhost:9999", "127.0.0.1", "LOCALHOST:8765"])
+def test_local_host_name_any_port_accepted(served, host):
+    # SSH tunnels may use another local port (ssh -L 18765:127.0.0.1:8765)
+    _, port, _ = served
+    assert request(port, "/api/runs", host=host)[0] == 200
 
 
 def test_localhost_host_accepted(served):

@@ -34,7 +34,7 @@ python dashboard/dash_export.py <run_id> [-o OUT.html] [--data-root VAR_DIR]   #
 ## 안전 설계
 - `127.0.0.1`에만 바인드(코드에 고정). 8080·10050·10051 포트는 거부. 외부 공개 포트는 늘지 않는다
 - GET/HEAD만 받는다. 상태를 바꾸는 경로가 없고 요청 본문을 읽지 않는다. 파일은 읽기만 한다
-- Host 헤더가 `127.0.0.1:<port>`나 `localhost:<port>`가 아니면 400 (DNS rebinding 방지)
+- Host 헤더의 이름이 `127.0.0.1`이나 `localhost`가 아니면 400 (DNS rebinding 방지). 포트는 상관없음: 터널이 다른 로컬 포트를 쓸 수 있음(`ssh -N -L 18765:127.0.0.1:8765 lighthouse`)
 - CSP: `default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'` 등. 외부 글꼴·스크립트·스타일 없음(시스템 글꼴만)
 - 화면은 `textContent`로만 글을 넣는다(`innerHTML` 등은 테스트로 금지). 내보내기는 `html.escape`, 스크립트 없음, style은 sha256 해시로만 허용
 - 모든 글은 `shared.masking.mask`를 거친다. run_id는 `[A-Za-z0-9_-]{1,100}`만 받고, 경로가 board 디렉터리 바로 아래인지 확인한다
