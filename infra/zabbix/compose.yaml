@@ -13,7 +13,9 @@ services:
   postgres:
     image: postgres:${POSTGRES_TAG}
     restart: unless-stopped
-    mem_limit: 256m
+    # 첫 스키마 생성(create.sql) 때 백엔드 하나가 약 230MB를 써서 256m에서 OOM이 났다.
+    # 평소 384m. 스키마 생성 중에만 PG_MEM_LIMIT=512m 로 올려 띄운다.
+    mem_limit: ${PG_MEM_LIMIT:-384m}
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -83,7 +85,7 @@ services:
   zabbix-agent2:
     image: zabbix/zabbix-agent2:${ZBX_TAG}
     restart: unless-stopped
-    mem_limit: 64m
+    mem_limit: 128m   # 64m에서 설치 직후 76% 사용 → 128m
     hostname: zabbix-agent2
     depends_on:
       - zabbix-server
