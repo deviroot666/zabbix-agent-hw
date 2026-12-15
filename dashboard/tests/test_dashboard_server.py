@@ -148,3 +148,37 @@ def test_requests_write_nothing(served):
         request(port, p)
     request(port, "/api/runs", method="POST")
     assert snapshot(var) == before
+
+
+def test_reuse_address_only_off_windows():
+    import os
+    assert dash_server.BoundedServer.allow_reuse_address is (os.name != "nt")
+
+
+def test_port_held_by_another_listener_is_refused(var_dir):
+    # address reuse must never let two servers listen on one port
+    import socket
+    holder = socket.socket()
+    holder.bind(("127.0.0.1", 0))
+    holder.listen()
+    port = holder.getsockname()[1]
+    try:
+        with pytest.raises(OSError):
+            dash_server.create_server(dash_server.App(dash_data.DataSource(var_dir)), port)
+    finally:
+        holder.close()
+
+
+@pytest.mark.skipif(__import__("os").name == "nt", reason="TIME_WAIT reuse is the Linux behaviour")
+def test_restart_while_a_client_was_connected(var_dir):
+    data = dash_data.DataSource(var_dir, now=fixed_now(var_dir, ACTIVE, 10))
+    app = dash_server.App(data)
+    server = dash_server.create_server(app, 0)
+    port = app.port
+    t = threading.Thread(target=server.serve_forever, daemon=True)
+    t.start()
+    assert request(port, "/api/runs")[0] == 200   # leaves a closed connection in TIME_WAIT
+    server.shutdown()
+    server.server_close()
+    again = dash_server.create_server(dash_server.App(data), port)  # the restart case
+    again.server_close()

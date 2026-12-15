@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import threading
@@ -77,7 +78,10 @@ class HttpError(Exception):
 
 class BoundedServer(ThreadingHTTPServer):
     daemon_threads = True
-    allow_reuse_address = False
+    # Linux: SO_REUSEADDR only ignores closed connections in TIME_WAIT (a restart while a browser is
+    # connected), it never lets two servers listen on one port. Windows: it would allow taking over
+    # a port in use, so it stays off there.
+    allow_reuse_address = os.name != "nt"
 
     def __init__(self, addr, handler, max_concurrent: int = MAX_CONCURRENT) -> None:
         if addr[0] != BIND:
