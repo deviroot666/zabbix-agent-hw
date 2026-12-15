@@ -9,9 +9,12 @@ A record is a plain dict so it can be written to JSON as it is. Keys:
 """
 from __future__ import annotations
 
+import sys
 from collections import Counter
+from pathlib import Path
 
-from board_store import CRITERIA, CRITERIA_KO
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp" / "board"))
+from board_store import CRITERIA, CRITERIA_KO  # noqa: E402
 
 # official list prices, USD per million tokens (input, output)
 PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00)}
