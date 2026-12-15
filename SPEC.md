@@ -1,6 +1,6 @@
 # SPEC: Zabbix + MCP·Agent 협업 설계
 
-작성일 2026-12-14 / 마감 2026-12-18(금) / 상태: v0.4 (G1~G3 완료 반영, logs MCP tool 확정, 테스트 앱 결함과 감시 구성 확정)
+작성일 2026-12-14 / 마감 2026-12-18(금) / 상태: v0.5 (G1~G4 완료, Agent별 MCP 분리, 시나리오 4종, board 규칙 확정)
 표기: [가정] = 사용자가 확정하지 않은 값. 구현 중 바꿀 수 있음.
 
 ## 1. 배경
@@ -34,7 +34,7 @@
 
 ## 5. 시나리오: 나쁜 배포 → 탐지 → 진단 → 협업 평가 → 롤백
 1. 배포 Agent가 테스트 앱 v2(일부러 결함 포함)를 배포하고 board에 "배포 시작(버전, 시각)"을 기록
-2. Zabbix Agent가 관찰 시간(기본 3분 [가정]) 동안 헬스, 에러 로그 수, 컨테이너 재시작을 확인하고 PASS/FAIL을 board에 기록
+2. 오케스트레이터가 최대 3분 동안 Zabbix 문제 발생 여부만 지켜보다가(문제가 생기면 즉시 종료) Zabbix Agent를 부른다. Zabbix Agent가 헬스, 에러 로그 수를 확인해 PASS/FAIL과 수치를 board에 기록. 판정은 Agent가 한다
 3. FAIL이면 오케스트레이터(Python 코드)가 개발 Agent를 호출
 4. 개발 Agent가 logs·zabbix MCP로 원인을 진단해 근거와 함께 board에 기록
 5. 오케스트레이터가 규칙에 따라 롤백 결정(관찰 FAIL이면 롤백), 배포 Agent가 v1로 복구
@@ -45,14 +45,16 @@
 | Agent | 책임 | 사용 MCP | 권한 |
 |---|---|---|---|
 | 배포 | 테스트 앱 배포·롤백 실행 | deploy, board | 쓰기(오케스트레이터 규칙에 따라 롤백) |
-| Zabbix | 상태 관찰, 정상/이상 판정 | zabbix, logs, board | 읽기 |
-| 개발 | 로그·지표 기반 원인 진단 | logs, zabbix, board | 읽기 |
+| Zabbix | 상태 관찰, 정상/이상 판정 (원인은 말하지 않음) | zabbix, board | 읽기 |
+| 개발 | board의 관찰 기록과 로그로 원인 진단 | logs, board | 읽기 |
 | 총괄 | 협업 평가만 (흐름 진행과 롤백 결정은 하지 않음) | board(읽기), 평가 기록 | 평가 |
 
 ## 6. 협업 설계 (고민 3개에 대한 답)
 공통 구조: 하위 Agent는 서로 직접 부르지 않고 board(공유 기록판)에 사건·근거·결론을 쓰고 읽는다. 흐름 진행은 코드(오케스트레이터)가 맡고, 총괄 Agent는 진행에 관여하지 않는 평가자다. 이유: 자기가 중계한 협업을 자기가 채점하면 평가가 객관적이지 않다.
 구현: 서버에서 도는 Python 오케스트레이터가 시나리오 순서대로 각 Agent를 호출한다. 각 Agent는 Claude API를 쓰는 LLM 루프이며, 역할별로 허용된 MCP 서버에만 연결한다(권한 분리는 코드에서 강제).
-board 기록 형식: `id, 시각, 작성자, 종류(배포/관찰/진단/평가), 내용, 근거(로그 줄·지표 값)`
+정보를 나눈 이유: Zabbix Agent는 지표만, 개발 Agent는 로그만 볼 수 있다. 한 Agent가 혼자서는 결론을 낼 수 없어서 서로의 board 기록을 읽어야 하고, 그래야 총괄이 평가할 협업이 실제로 생긴다. 접근 제한은 코드로 강제한다(Agent 실행기가 허용된 MCP만 띄우고, board 서버가 역할별 기록 종류를 검사).
+board 기록 형식: `id, 시각, 작성자, 종류(배포/관찰/진단/결정/평가), 내용, 근거(로그 줄·지표 값), 결과(선택: PASS/FAIL, started/completed/rolled_back)`
+board 규칙: 작성자는 역할로 고정(다른 Agent 사칭 불가). 관찰 PASS 기록이 없으면 "배포 완료" 기록을 거부한다. 평가 기록은 총괄만, 실행당 1회. 롤백 결정은 오케스트레이터가 '결정'으로 남긴다
 
 - **D1 장애 시:** Zabbix Agent가 이상 사건과 증거를 board에 게시 → 개발 Agent가 이를 읽고 logs로 교차 확인해 가설과 결론을 게시. 규칙: 모든 결론에 시각과 로그·지표 근거를 붙인다.
 - **D2 배포 시:** 배포 Agent의 "배포 시작" 기록이 Zabbix Agent의 관찰 시작 신호. Zabbix Agent는 관찰 시간 종료 시 PASS/FAIL과 수치를 기록. 배포 Agent는 PASS 확인 전에는 "배포 완료"로 처리하지 않는다.
@@ -61,7 +63,7 @@ board 기록 형식: `id, 시각, 작성자, 종류(배포/관찰/진단/평가)
   - 일관성: 개발 Agent 진단과 Zabbix Agent 관찰이 서로 모순되지 않는가
   - 근거성: 결론마다 로그·지표 근거가 있는가
   - 완전성: 필수 기록(배포 시작, 관찰 결과, 진단)이 빠지지 않았는가
-  - 신속성: 각 단계 응답 시간이 임계값 이내인가 [가정: 단계당 2분]
+  - 신속성: 각 Agent의 응답 시간이 2분 이내인가 (설계상 기다리는 관찰 시간은 제외)
   - 평가 결과는 board에 기록하고 시연·발표의 근거로 쓴다
 
 ## 7. MCP 서버 (4개, stdio 방식)
@@ -70,7 +72,7 @@ board 기록 형식: `id, 시각, 작성자, 종류(배포/관찰/진단/평가)
 | zabbix | `get_problems`, `get_host_status`, `get_item_history` | Zabbix API 읽기 전용 사용자 토큰 |
 | logs | `list_logs`, `tail_log`, `search_log` | 파일만 읽음(docker 소켓 미사용). 이름으로만 지정하는 화이트리스트(syslog, testapp, deploy 기록), 줄 수·크기 상한, 토큰·비밀번호·공인 IP 마스킹 |
 | deploy | `current_version`, `deploy(version)`, `rollback()` | 테스트 앱만 대상, 허용 버전(v1·v2)만 실행 |
-| board | `post_event`, `get_events`, `write_verdict` | 공유 기록판. 저장은 파일 하나(JSONL)로 시작 |
+| board | `post_event`, `get_events`, `write_verdict` | 공유 기록판. 실행마다 JSONL 파일 하나. 역할별 권한을 서버가 강제 |
 
 ## 8. 범위 밖
 - 실제 서비스(ProjectHub 등) 배포·장애 주입
@@ -113,6 +115,9 @@ Zabbix 최신 LTS(Docker Compose), zabbix-agent2, Python(Agent 오케스트레�
 ## 13. 테스트 앱과 탐지 구성 (v0.4 확정)
 - 테스트 앱: 작은 HTTP 서버 컨테이너(메모리 상한 64m, 포트는 외부에 열지 않음). 로그는 서버의 `/var/log/testapp/app.log`에 남겨 agent2와 logs MCP가 함께 읽는다
 - v2 결함 2종: (1) 설정 누락으로 `/health`가 503을 반환하고 에러 로그가 남음 (2) `/health`는 200이지만 주기 작업이 실패해 에러 로그만 쌓임. 어떤 결함을 심었는지는 오케스트레이터만 안다
+- 시나리오 4종: config 결함, batch 결함, 결함 없는 정상 배포(v2가 PASS로 끝나고 롤백하지 않음), 그리고 평가 검증용(개발 Agent 자리에 일부러 틀린 진단을 넣어 총괄이 FAIL을 주는지 확인)
+- 리허설 실측(12/15): 탐지까지 61~128초, 롤백 후 해소까지 19~105초. 관찰 시간 3분은 유지
+- 모델: 배포·Zabbix·개발 Agent는 claude-haiku-5-5, 총괄은 claude-sonnet-5-5. Agent별 호출 상한과 시나리오 전체 상한(30회)을 둔다
 - Zabbix 감시: 별도 호스트 `testapp`(호스트 그룹 Zabbix servers). health 상태 코드, 에러 로그 줄과 개수, 시작 횟수 항목과 trigger 4개. 설정은 가져오기용 YAML로 저장소에 둔다
 - 네트워크: 도커 네트워크 `apps`에 testapp과 zabbix-server만 연결한다(testapp은 DB에 닿지 않음)
 - 배포: 허용 버전(v1, v2)만 받는 스크립트. 배포·롤백마다 기록 파일에 한 줄을 남긴다
