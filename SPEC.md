@@ -1,6 +1,6 @@
 # SPEC: Zabbix + MCP·Agent 협업 설계
 
-작성일 2026-12-14 / 마감 2026-12-18(금) / 상태: 초안 v0.3 (총괄을 순수 평가자로 분리, Zabbix 탐지 설정 추가, 웹 UI 접근 대상 확정)
+작성일 2026-12-14 / 마감 2026-12-18(금) / 상태: v0.4 (G1~G3 완료 반영, logs MCP tool 확정, 테스트 앱 결함과 감시 구성 확정)
 표기: [가정] = 사용자가 확정하지 않은 값. 구현 중 바꿀 수 있음.
 
 ## 1. 배경
@@ -26,6 +26,10 @@
 - 기존 서비스(ProjectHub, paap-hub 등)는 백업 후 중지(삭제 안 함). ssh, docker, tailscaled, Tencent 관리 에이전트는 유지
 - 내 PC는 Claude Code로 서버에 접속하는 조종용. Tailscale은 쓰지 않음
 - 외부 공개 포트는 Zabbix 웹 UI(8080) 하나만. 10050·10051은 도커 내부 네트워크에서만 사용
+- 8080은 평가 직전까지 127.0.0.1에만 열어 두고 SSH 터널로 접속한다. 평가 때 외부에 열고, 끝나면 닫는다
+- 확정된 구성: Zabbix 8.0.0 LTS(Docker Compose), PostgreSQL 18, 메모리 상한 postgres 384m / server 384m / web 256m / agent2 128m
+- 계정: Admin(본인), viewer(시연용 읽기 전용), mcp-reader(API 전용, 역할 API read-only: 조회 메서드 5개만 허용)
+- 진행 상태(12/15): G1, G2, G3 완료
 - 웹 UI 접속 대상: 본인, 멘토, 강사. 본인은 Admin(비밀번호 변경), 멘토·강사는 읽기 전용 계정. Lighthouse 방화벽에서 허용 IP를 제한할 수 있으면 제한하고, 평가가 끝나면 8080을 닫는다
 
 ## 5. 시나리오: 나쁜 배포 → 탐지 → 진단 → 협업 평가 → 롤백
@@ -64,7 +68,7 @@ board 기록 형식: `id, 시각, 작성자, 종류(배포/관찰/진단/평가)
 | MCP | tool | 비고 |
 |---|---|---|
 | zabbix | `get_problems`, `get_host_status`, `get_item_history` | Zabbix API 읽기 전용 사용자 토큰 |
-| logs | `search_log`, `tail_log`, `container_logs` | 경로 화이트리스트, 반환 전 토큰·비밀번호 마스킹 |
+| logs | `list_logs`, `tail_log`, `search_log` | 파일만 읽음(docker 소켓 미사용). 이름으로만 지정하는 화이트리스트(syslog, testapp, deploy 기록), 줄 수·크기 상한, 토큰·비밀번호·공인 IP 마스킹 |
 | deploy | `current_version`, `deploy(version)`, `rollback()` | 테스트 앱만 대상, 허용 버전(v1·v2)만 실행 |
 | board | `post_event`, `get_events`, `write_verdict` | 공유 기록판. 저장은 파일 하나(JSONL)로 시작 |
 
@@ -102,7 +106,16 @@ Zabbix 최신 LTS(Docker Compose), zabbix-agent2, Python(Agent 오케스트레�
 | API 키 유출 | 이 프로젝트 전용 키, 서버 `.env`(권한 600)에만 보관, git·채팅 금지 |
 
 ## 12. 미확정 항목
-- Zabbix 정확한 버전, MCP 구현 언어
 - 역할별 모델과 1회 시연 비용(첫 실행 후 측정)
 - 고민 1·2의 "Zabbix Agent" 해석: 현재는 Zabbix 정보를 MCP로 다루는 LLM Agent로 해석. zabbix-agent2(수집 프로그램)를 뜻한다면 협업 설계를 다시 정리
 - 협업 평가 임계값(관찰 시간 3분, 단계당 2분)은 시연하며 조정
+
+## 13. 테스트 앱과 탐지 구성 (v0.4 확정)
+- 테스트 앱: 작은 HTTP 서버 컨테이너(메모리 상한 64m, 포트는 외부에 열지 않음). 로그는 서버의 `/var/log/testapp/app.log`에 남겨 agent2와 logs MCP가 함께 읽는다
+- v2 결함 2종: (1) 설정 누락으로 `/health`가 503을 반환하고 에러 로그가 남음 (2) `/health`는 200이지만 주기 작업이 실패해 에러 로그만 쌓임. 어떤 결함을 심었는지는 오케스트레이터만 안다
+- Zabbix 감시: 별도 호스트 `testapp`(호스트 그룹 Zabbix servers). health 상태 코드, 에러 로그 줄과 개수, 시작 횟수 항목과 trigger 4개. 설정은 가져오기용 YAML로 저장소에 둔다
+- 네트워크: 도커 네트워크 `apps`에 testapp과 zabbix-server만 연결한다(testapp은 DB에 닿지 않음)
+- 배포: 허용 버전(v1, v2)만 받는 스크립트. 배포·롤백마다 기록 파일에 한 줄을 남긴다
+
+## 14. 공식 MCP와의 관계
+Zabbix 8.0에는 공식 MCP 서버(HTTP 방식, 읽기·쓰기 도구 포함)가 있다. 이 숙제는 직접 감싸 보는 것이 목적이므로 stdio 방식의 읽기 전용 tool 3개를 직접 만들었다. 차이는 `docs/zabbix-mcp-comparison.md`에 정리한다.
