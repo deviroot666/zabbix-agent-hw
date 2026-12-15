@@ -1,0 +1,80 @@
+zabbix_export:
+  version: '8.0'
+  host_groups:
+    - name: 'Zabbix servers'
+  hosts:
+    - host: testapp
+      name: testapp
+      description: 'Test app for the bad-deploy scenario (SPEC 13). Health via HTTP agent from zabbix-server on network apps; logs via zabbix-agent2 active checks (Hostname list includes testapp).'
+      groups:
+        - name: 'Zabbix servers'
+      items:
+        - name: 'testapp health status code'
+          type: HTTP_AGENT
+          key: testapp.health.status
+          delay: 30s
+          history: 7d
+          value_type: UNSIGNED
+          url: 'http://testapp:8000/health'
+          timeout: 5s
+          retrieve_mode: HEADERS
+          # empty = accept every code, so a 503 is stored as a value instead of making the item unsupported
+          status_codes: ''
+          preprocessing:
+            - type: REGEX
+              parameters:
+                - 'HTTP\/[\d.]+\s+(\d{3})'
+                - '\1'
+          tags:
+            - tag: component
+              value: health
+          triggers:
+            - name: 'testapp health check failing'
+              expression: 'count(/testapp/testapp.health.status,#2,"ne","200")=2'
+              priority: HIGH
+              description: 'The last two /health responses were not 200.'
+              manual_close: 'YES'
+            - name: 'testapp not responding'
+              expression: 'nodata(/testapp/testapp.health.status,2m)=1'
+              priority: HIGH
+              description: 'No /health result for 2 minutes (container down, network, or timeout).'
+        - name: 'testapp error log lines'
+          type: ZABBIX_ACTIVE
+          key: 'log[/host/var/log/testapp/app.log," ERROR ",,,skip]'
+          delay: 30s
+          history: 7d
+          value_type: LOG
+          tags:
+            - tag: component
+              value: log
+        - name: 'testapp error log count'
+          type: ZABBIX_ACTIVE
+          key: 'log.count[/host/var/log/testapp/app.log," ERROR ",,,skip]'
+          delay: 30s
+          history: 7d
+          value_type: UNSIGNED
+          tags:
+            - tag: component
+              value: log
+          triggers:
+            - name: 'testapp error log surge'
+              expression: 'sum(/testapp/log.count[/host/var/log/testapp/app.log," ERROR ",,,skip],2m)>=3'
+              priority: AVERAGE
+              description: '3 or more ERROR lines in the test app log within 2 minutes.'
+        - name: 'testapp startups'
+          type: ZABBIX_ACTIVE
+          key: 'log.count[/host/var/log/testapp/app.log,"STARTUP version=",,,skip]'
+          delay: 30s
+          history: 7d
+          value_type: UNSIGNED
+          tags:
+            - tag: component
+              value: lifecycle
+          triggers:
+            - name: 'testapp restarted repeatedly'
+              expression: 'sum(/testapp/log.count[/host/var/log/testapp/app.log,"STARTUP version=",,,skip],5m)>=2'
+              priority: WARNING
+              description: 'The app started 2 or more times within 5 minutes (deploys or crash loop).'
+      tags:
+        - tag: scenario
+          value: bad-deploy

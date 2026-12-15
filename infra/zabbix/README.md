@@ -44,3 +44,35 @@ grep -c '^POSTGRES_PASSWORD=[A-Za-z0-9]\{32\}$' .env   # 1이면 정상 (값은 
 - 웹은 초기 단계라 `WEB_BIND=127.0.0.1`. 계정 작업이 끝나면 SPEC 4절의 최종 상태(8080 공개)로 바꾼다.
 - agent2는 호스트 `/var/log`를 `/host/var/log`에 읽기 전용으로 마운트하고, 호스트 `adm`(gid 4) 그룹을 더한다. 로그 항목 키는 `log[/host/var/log/syslog]` 형식이다.
 - 기본 호스트 "Zabbix server"의 agent 인터페이스는 127.0.0.1이다. agent2가 별도 컨테이너이므로 설치 후 DNS `zabbix-agent2`, 포트 10050으로 바꾼다.
+
+## Test app monitoring (G1-b, SPEC 13)
+
+**Network**
+- `apps` is an external docker network, created once with `docker network create apps`.
+- Only `zabbix-server` and the `testapp` container join it. postgres stays on `zbx` only.
+
+**Hosts on agent2**
+- agent2 runs with `Hostname=Zabbix server,testapp`.
+- The 8.0 agent2 docs say "a comma-delimited list" is accepted.
+- So one agent2 serves the active checks of both hosts. That includes the testapp log items, which read `/host/var/log/testapp/app.log`.
+- The second name comes from `TESTAPP_ZBX_HOST`, which defaults to `testapp`.
+
+**Host definition**
+- The `testapp` host is in `templates/testapp_host.yaml`. Import it in the web UI: Data collection → Hosts → Import.
+- It is placed in the group `Zabbix servers`, so `viewer` and `mcp-reader` see it without any change.
+
+| Item | Type | Key |
+|---|---|---|
+| health status code | HTTP agent (zabbix-server → `http://testapp:8000/health`, headers only, regex on status line, every 30 s, all codes accepted) | `testapp.health.status` |
+| error log lines | agent2 active, log | `log[/host/var/log/testapp/app.log," ERROR ",,,skip]` |
+| error log count | agent2 active | `log.count[/host/var/log/testapp/app.log," ERROR ",,,skip]` |
+| startups | agent2 active | `log.count[/host/var/log/testapp/app.log,"STARTUP version=",,,skip]` |
+
+| Trigger | Expression | Severity |
+|---|---|---|
+| health check failing | `count(/testapp/testapp.health.status,#2,"ne","200")=2` | High |
+| not responding | `nodata(/testapp/testapp.health.status,2m)=1` | High |
+| error log surge | `sum(/testapp/log.count[...," ERROR ",...],2m)>=3` | Average |
+| restarted repeatedly | `sum(/testapp/log.count[...,"STARTUP version=",...],5m)>=2` | Warning |
+
+The restart trigger also fires when a deploy and a rollback happen within 5 minutes. It clears 5 minutes after the last start.

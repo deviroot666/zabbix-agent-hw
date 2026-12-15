@@ -1,0 +1,34 @@
+# Test app. Started only through scripts/testapp-deploy (which sets TESTAPP_VERSION).
+# No published ports: reachable only on the docker network "apps" (zabbix-server joins it).
+name: testapp
+
+services:
+  testapp:
+    image: testapp:${TESTAPP_VERSION:?TESTAPP_VERSION must be v1 or v2}
+    container_name: testapp
+    hostname: testapp
+    restart: unless-stopped
+    mem_limit: 64m
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      ORDERS_BACKEND: memory
+      # v2 fault (config|batch). Comes from var/testapp_fault via the deploy script;
+      # only the orchestrator writes that file. v1 ignores it.
+      FAULT_MODE: ${TESTAPP_FAULT:-config}
+      APP_LOG: /var/log/testapp/app.log
+    volumes:
+      # host dir: owner 10001, group adm, mode 2750 (agent2 and logs MCP read it via adm)
+      - /var/log/testapp:/var/log/testapp
+    networks: [apps]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  apps:
+    external: true
+    name: apps

@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import json
 import os
-import re
+import sys
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from zabbix_api import ZabbixError
+# repo root holds shared/; append so the repo's mcp/ folder never shadows the mcp SDK
+sys.path.append(str(Path(__file__).resolve().parents[2]))
+from shared.masking import mask  # noqa: E402,F401  (re-exported for tests)
+
+from zabbix_api import ZabbixError  # noqa: E402
 
 SEVERITY = ["Not classified", "Information", "Warning", "Average", "High", "Disaster"]
 AVAILABILITY = {"0": "unknown", "1": "available", "2": "unavailable"}
@@ -21,11 +26,6 @@ HISTORY_DEFAULT_MINUTES = 60
 HISTORY_MAX_HOURS = 24
 VALUE_MAX_CHARS = 1000
 
-_MASK_PATTERNS = [
-    (re.compile(r"(?i)(authorization:\s*bearer\s+)\S+"), r"\1****"),
-    (re.compile(r"(?i)\b(password|passwd|pwd|token|secret|api[_-]?key)(\s*[=:]\s*)\S+"), r"\1\2****"),
-    (re.compile(r"sk-ant-[A-Za-z0-9_\-]+"), "sk-ant-****"),
-]
 
 
 def display_tz() -> ZoneInfo:
@@ -38,12 +38,6 @@ def clamp(value: int, lo: int, hi: int) -> int:
 
 def to_iso(clock: str | int) -> str:
     return datetime.fromtimestamp(int(clock), tz=display_tz()).isoformat(timespec="seconds")
-
-
-def mask(text: str) -> str:
-    for pat, repl in _MASK_PATTERNS:
-        text = pat.sub(repl, text)
-    return text
 
 
 def parse_time_range(

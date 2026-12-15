@@ -105,6 +105,10 @@ async def main(question: str) -> int:
                     outcome = f"stopped: {resp.stop_reason}"
                     break
 
+                if call_no == max_api_calls:
+                    # no API call left to send the results back: don't run the tools for nothing
+                    outcome = "limit: max API calls reached"
+                    break
                 messages.append({"role": "assistant", "content": resp.content})
                 results = []
                 for block in resp.content:
