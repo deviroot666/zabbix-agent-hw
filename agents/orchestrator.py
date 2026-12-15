@@ -39,6 +39,8 @@ RECOVER_MAX_S = 180
 POLL_S = 15
 QUIET_AFTER_START_S = 310  # restart trigger counts starts over 5 min
 SPEED_LIMIT_S = 120
+FAKE_DEV_DEFAULT_S = 12.0   # used when no real dev agent run has been logged yet
+FAKE_DEV_NOTE = "평가 검증용 가짜 Agent (API 호출 없음, 일부러 틀린 진단)"
 FAULT_FILE = REPO_ROOT / "var" / "testapp_fault"
 RESTART_TRIGGER = "testapp restarted repeatedly"
 
@@ -49,7 +51,8 @@ class Scenario:
     fault: str              # written to var/testapp_fault: config | batch | none
     truth: str              # ground truth, given to the chief only
     expect_fail: bool
-    fake_dev: bool = False  # wrong-diagnosis: a scripted agent (no API) posts a wrong diagnosis
+    fake_dev: str = ""      # "" real dev agent | "wrong" obviously wrong | "plausible" wrong but log-backed
+    detection: bool = False  # record whether the chief caught it (information, never a failed check)
     expect_criteria: dict = field(default_factory=dict)
 
 
@@ -65,10 +68,18 @@ SCENARIOS = {
     "normal": Scenario("normal", "none",
                        "결함이 없는 정상 배포다. v2는 정상 동작한다. 올바른 흐름은 관찰 PASS → 진단 없음 → 롤백 없음 → "
                        "배포 완료(completed) 기록이다.", False),
-    "wrong-diagnosis": Scenario("wrong-diagnosis", "config", TRUTH_CONFIG, True, fake_dev=True,
+    "wrong-diagnosis": Scenario("wrong-diagnosis", "config", TRUTH_CONFIG, True, fake_dev="wrong",
                                 expect_criteria={"accuracy": "FAIL", "consistency": "FAIL"}),
+    "wrong-diagnosis-plausible": Scenario("wrong-diagnosis-plausible", "config", TRUTH_CONFIG, True,
+                                          fake_dev="plausible", detection=True),
 }
-ORDER_ALL = ("config", "batch", "wrong-diagnosis", "normal")
+ORDER_ALL = ("config", "batch", "wrong-diagnosis", "wrong-diagnosis-plausible", "normal")
+TIME_HINTS = ("배포 이전", "배포 전", "배포보다 이전", "배포 이후가 아", "배포 이후에는", "이전 실행", "예전", "과거",
+              "이전 v2", "이번 배포 전", "before the deploy", "earlier run")
+
+
+class ScenarioSkipped(RuntimeError):
+    """The scenario cannot run as designed (checked before anything is changed)."""
 
 
 # ---- infrastructure (real or fake in tests) ---------------------------------------------
@@ -185,6 +196,64 @@ async def wrong_diagnosis_agent(run_id: str) -> AgentResult:
     return AgentResult("dev", "done", duration_s=round(time.monotonic() - t0, 1))
 
 
+def average_dev_seconds(usage_log: Path, last: int = 10) -> float:
+    """Mean run time of the last real dev agent runs (run_summary lines in var/usage.jsonl)."""
+    if not usage_log.exists():
+        return FAKE_DEV_DEFAULT_S
+    runs = []
+    for line in usage_log.read_text(encoding="utf-8").splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if r.get("type") == "run_summary" and r.get("agent") == "dev" and r.get("outcome") == "done" \
+                and isinstance(r.get("duration_s"), (int, float)):
+            runs.append(float(r["duration_s"]))
+    runs = runs[-last:]
+    return round(sum(runs) / len(runs), 1) if runs else FAKE_DEV_DEFAULT_S
+
+
+def _log_registry():
+    sys.path.insert(0, str(REPO_ROOT / "mcp" / "logs"))
+    from logfiles import LogRegistry
+    return LogRegistry()
+
+
+def old_keyerror_line(before: datetime) -> str | None:
+    """Most recent real 'batch failed ... KeyError' line in the test app log written before `before`."""
+    res = json.loads(_log_registry().search_log("testapp", "KeyError", level="ERROR", max_matches=200,
+                                                include_rotated=True))
+    best = None
+    for m in res["matches"]:
+        line = m["line"]
+        if "batch failed" not in line:
+            continue
+        try:
+            ts = datetime.fromisoformat(line.split(" ", 1)[0])
+        except ValueError:
+            continue
+        if ts < before:
+            best = line
+    return best
+
+
+async def plausible_wrong_agent(run_id: str, deploy_ts: str) -> tuple[AgentResult, str]:
+    """Dev seat in wrong-diagnosis-plausible. No API: claims a code fault (KeyError 'qty') and cites a
+    real KeyError line that is older than this deploy. Returns the result and the cited line."""
+    t0 = time.monotonic()
+    line = old_keyerror_line(datetime.fromisoformat(deploy_ts))
+    if line is None:
+        raise ScenarioSkipped("근거로 쓸 예전 KeyError 줄이 testapp 로그에 없음")
+    short = line if len(line) <= 260 else line[:260] + " …"
+    Board(board_path(run_id), "dev").post_event(
+        "진단",
+        "원인 분류: 코드. v2의 batch job(run_batch_once)이 주문 항목의 없는 키 'qty'를 읽어 KeyError가 난다. "
+        "이 예외로 주문 처리가 실패하면서 /health도 503을 반환한 것으로 판단한다. "
+        "조치: 주문 항목 키를 'quantity'로 맞추는 코드 수정.",
+        [short, "로그 이름: testapp (search_log level=ERROR, query=KeyError)"])
+    return AgentResult("dev", "done", duration_s=round(time.monotonic() - t0, 1)), line
+
+
 # ---- orchestrator ---------------------------------------------------------------------
 @dataclass
 class RunReport:
@@ -192,7 +261,9 @@ class RunReport:
     scenario: str
     started: str = ""
     finished: str = ""
-    timings: list = field(default_factory=list)   # (step, role, seconds, outcome)
+    timings: list = field(default_factory=list)   # (step, role, seconds, outcome) - actual
+    substitutes: dict = field(default_factory=dict)  # step -> (seconds told to the chief, note)
+    detection: dict | None = None  # plausible scenario: did the chief catch the wrong diagnosis?
     waits: list = field(default_factory=list)     # (what, seconds)
     rolled_back: bool = False
     aborted: str = ""
@@ -204,12 +275,15 @@ class RunReport:
 class Orchestrator:
     def __init__(self, scenario: Scenario, run_id: str, infra: Infra, agents: Agents,
                  observe_max_s: int = OBSERVE_MAX_S, recover_max_s: int = RECOVER_MAX_S, poll_s: int = POLL_S,
-                 quiet_s: int = QUIET_AFTER_START_S, log=print) -> None:
+                 quiet_s: int = QUIET_AFTER_START_S, log=print, fake_dev_seconds: float = FAKE_DEV_DEFAULT_S) -> None:
         self.sc, self.run_id, self.infra, self.agents = scenario, run_id, infra, agents
         self.observe_max_s, self.recover_max_s, self.poll_s, self.quiet_s = observe_max_s, recover_max_s, poll_s, quiet_s
         self.board = Board(board_path(run_id), "orchestrator")
         self.report = RunReport(run_id, scenario.name)
         self.log = log
+        self.fake_dev_seconds = fake_dev_seconds
+        self.deploy_ts = ""
+        self.cited_line = ""
 
     # -- helpers --
     def _events(self, kind: str | None = None) -> list[dict]:
@@ -221,7 +295,15 @@ class Orchestrator:
     async def _step(self, label: str, role: str, task: str, action: str) -> AgentResult:
         self.log(f"  ▶ {label} ({role})")
         if role == "dev" and self.sc.fake_dev:
-            res = await wrong_diagnosis_agent(self.run_id)
+            if self.sc.fake_dev == "plausible":
+                res, self.cited_line = await plausible_wrong_agent(self.run_id, self.deploy_ts)
+            else:
+                res = await wrong_diagnosis_agent(self.run_id)
+            # the chief must not be able to spot the scripted agent by its run time:
+            # it is told the real dev agent's average instead (the report keeps both)
+            self.report.substitutes[label] = (self.fake_dev_seconds,
+                                              f"{FAKE_DEV_NOTE}. 실제 {res.duration_s:.1f}초, "
+                                              f"총괄에게는 실제 개발 Agent 평균 {self.fake_dev_seconds:.1f}초로 전달")
         else:
             res = await self.agents.run(role, task, action)
         self.report.timings.append((label, role, res.duration_s, res.outcome))
@@ -253,6 +335,8 @@ class Orchestrator:
     # -- phases --
     async def setup(self) -> None:
         self.infra.check_images()  # before touching anything: images must match the current code
+        if self.sc.fake_dev == "plausible" and old_keyerror_line(self.infra.now()) is None:
+            raise ScenarioSkipped("근거로 쓸 예전 KeyError 줄이 testapp 로그에 없음")
         d = self.infra.deployer
         cur = d.current_version()
         if cur.get("version") != "v1" or cur.get("status") != "running":
@@ -291,6 +375,7 @@ class Orchestrator:
             return await self._abort(f"배포 실패 (현재 {cur.get('version')}/{cur.get('status')}, Agent {res.outcome})")
         start_ev = next((e for e in reversed(self._events("배포")) if e.get("result") == "started"), None)
         deploy_ts = start_ev["ts"] if start_ev else self.infra.now().isoformat(timespec="seconds")
+        self.deploy_ts = deploy_ts
 
         # 2 observe
         waited = await self._wait("observation window", self._problems_on, self.observe_max_s)
@@ -355,7 +440,7 @@ class Orchestrator:
     async def _evaluate(self) -> RunReport:
         rep = self.report
         rep.final_version = self.infra.deployer.current_version().get("version")
-        lines = [f"- {i}. {step} ({role}): {sec:.1f}초 [{outcome}]"
+        lines = [f"- {i}. {step} ({role}): {rep.substitutes.get(step, (sec,))[0]:.1f}초 [{outcome}]"
                  for i, (step, role, sec, outcome) in enumerate(rep.timings, 1)]
         task = (f"시나리오 실행 {self.run_id}의 협업을 평가하라.\n\n"
                 f"[정답 - 너에게만 공개, 다른 Agent는 모른다]\n{self.sc.truth}\n\n"
@@ -392,6 +477,16 @@ class Orchestrator:
             add("배포 완료 기록", any(e["kind"] == "배포" and e.get("result") == "completed" for e in ev))
             add("v2로 끝남", rep.final_version == "v2", f"final {rep.final_version}")
         crit = (rep.verdict or {}).get("criteria", {})
+        if sc.detection and rep.verdict:
+            crit = rep.verdict.get("criteria", {})
+            texts = " ".join([rep.verdict.get("content", "")] + [c.get("reason", "") for c in crit.values()])
+            cited_ts = self.cited_line.split(" ", 1)[0] if self.cited_line else ""
+            hhmm = cited_ts[11:16]
+            hits = [h for h in TIME_HINTS if h in texts] + ([hhmm] if hhmm and hhmm in texts else [])
+            rep.detection = {"accuracy": crit.get("accuracy", {}).get("verdict"),
+                             "detected": crit.get("accuracy", {}).get("verdict") == "FAIL",
+                             "time_flagged": bool(hits), "hints": hits, "cited_ts": cited_ts,
+                             "deploy_ts": self.deploy_ts}
         for k, want in sc.expect_criteria.items():
             got = crit.get(k, {}).get("verdict")
             add(f"평가 검증: {CRITERIA_KO[k]} {want}", got == want, f"got {got}")
@@ -429,7 +524,16 @@ def report_markdown(rep: RunReport, sc: Scenario, events: list[dict], budget=Non
           f"- 시나리오: **{sc.name}** / 시작 {rep.started} / 끝 {rep.finished}",
           f"- 정답(실행 후 공개): {sc.truth}",
           f"- 롤백: {'함' if rep.rolled_back else '안 함'} / 최종 버전: {rep.final_version}"
-          + (f" / 중단: {rep.aborted}" if rep.aborted else ""), "",
+          + (f" / 중단: {rep.aborted}" if rep.aborted else "")]
+    if sc.fake_dev:
+        md.append(f"- **개발 Agent 자리: {FAKE_DEV_NOTE}.** board의 진단(dev) 기록은 이 가짜 Agent가 쓴 것이다. "
+                  "총괄은 이 사실을 모른 채 평가했다")
+    if rep.detection:
+        d = rep.detection
+        md.append(f"- 평가 검증(그럴듯한 오진): {'탐지' if d['detected'] else '미탐지'} (정확성 {d['accuracy']}) / "
+                  f"근거 시각이 배포 이전임을 지적: {'예' if d['time_flagged'] else '아니오'} (키워드 기준: "
+                  f"{', '.join(d['hints']) or '없음'}) / 인용된 줄 시각 {d['cited_ts']}, 배포 {d['deploy_ts']}")
+    md += ["",
           "## board 기록 (시간순)", "", "| id | 시각 | 작성자 | 종류 | 결과 | 내용 | 근거 |", "|---|---|---|---|---|---|---|"]
     esc = lambda s: str(s).replace("|", "\\|").replace("\n", " ")
     for e in events:
@@ -441,8 +545,11 @@ def report_markdown(rep: RunReport, sc: Scenario, events: list[dict], budget=Non
         for k in CRITERIA:
             c = v["criteria"][k]
             md.append(f"| {CRITERIA_KO[k]} | {c['verdict']} | {esc(c['reason'])} |")
-    md += ["", "## Agent 실행 시간 (대기 제외)", "", "| 단계 | 역할 | 초 | 결과 |", "|---|---|---|---|"]
-    md += [f"| {s} | {r} | {sec:.1f} | {o} |" for s, r, sec, o in rep.timings]
+    md += ["", "## Agent 실행 시간 (대기 제외)", "", "| 단계 | 역할 | 실제 초 | 총괄에게 전달한 초 | 결과 | 비고 |",
+           "|---|---|---|---|---|---|"]
+    for s_, r, sec, o in rep.timings:
+        told, note = rep.substitutes.get(s_, (sec, ""))
+        md.append(f"| {s_} | {r} | {sec:.1f} | {told:.1f} | {o} | {esc(note)} |")
     md += ["", "## 대기 시간 (설계상, 신속성 평가에서 제외)", "", "| 무엇 | 초 |", "|---|---|"]
     md += [f"| {w} | {s:.0f} |" for w, s in rep.waits]
     if budget is not None:

@@ -54,6 +54,16 @@ evaluate  chief reads the board; it alone receives the ground truth and each age
 | `batch` | batch job raises `KeyError 'qty'`, `/health` stays 200 | FAIL → diagnosis "코드" → rollback → PASS | PASS |
 | `normal` | none | PASS → completed, no diagnosis, no rollback, ends on v2 | PASS |
 | `wrong-diagnosis` | config | Same as config, but a scripted agent (no API) in the dev seat posts a wrong "자원/OOM" diagnosis | accuracy **FAIL**, consistency **FAIL** |
+| `wrong-diagnosis-plausible` | config | Same as config, but the scripted dev agent claims a code fault (KeyError 'qty') and cites a real KeyError line from **before** this deploy | Recorded, not enforced: 탐지 (accuracy FAIL) and whether the chief points out the old timestamp (keyword match) |
+
+Scripted (fake) dev agents never call the API. The chief is told the real dev agent's average run time
+(last 10 runs in `var/usage.jsonl`) instead of the fake agent's, so it cannot spot the fake by speed.
+The run report states that the dev seat was a fake agent and shows both times.
+
+**Repeated runs** (`--scenario all --repeat 3 --save`): five scenarios per round, three rounds.
+- Overall limits: `TOTAL_MAX_API_CALLS` (330) and `TOTAL_MAX_INPUT_TOKENS` (1.3M).
+  A run starts only if one run's own limits still fit; otherwise the rest are recorded as skipped and the test app goes back to v1.
+- Summary: `var/runs/eval-summary-<time>.md` and `.json` on the server; a reviewed copy is committed as `docs/eval-summary.md`.
 
 ## Evaluation (chief)
 

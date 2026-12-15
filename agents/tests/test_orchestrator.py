@@ -61,9 +61,10 @@ class FakeWorld:
 class Recording(orch.ScriptedAgents):
     """Scripted agents that also record each task; the chief writes a chosen verdict."""
 
-    def __init__(self, infra, run_id, chief_criteria=None, fail_role=None):
+    def __init__(self, infra, run_id, chief_criteria=None, fail_role=None, chief_reason="test"):
         super().__init__(infra, run_id)
         self.tasks, self.chief_criteria, self.fail_role = [], chief_criteria or {}, fail_role
+        self.chief_reason = chief_reason
 
     async def run(self, role, task, action):
         self.tasks.append((role, action, task))
@@ -71,7 +72,7 @@ class Recording(orch.ScriptedAgents):
             return AgentResult(role, "budget: scenario API call limit reached (26/26)")
         if role == "chief" and self.chief_criteria:
             c = {k: {"verdict": "PASS", "reason": "ok"} for k in board_store.CRITERIA}
-            c.update({k: {"verdict": v, "reason": "test"} for k, v in self.chief_criteria.items()})
+            c.update({k: {"verdict": v, "reason": self.chief_reason} for k, v in self.chief_criteria.items()})
             worst = "FAIL" if "FAIL" in self.chief_criteria.values() else "PASS"
             self._board("chief").write_verdict(worst, c, "test")
             return AgentResult(role, "done")
@@ -84,10 +85,11 @@ def world(tmp_path, monkeypatch):
     return FakeWorld(tmp_path)
 
 
-def go(name, world, **kw):
+def go(name, world, fake_dev_seconds=11.2, **kw):
     run_id = f"t-{name}"
     agents = Recording(world, run_id, **kw)
-    o = orch.Orchestrator(orch.SCENARIOS[name], run_id, world, agents, poll_s=15, quiet_s=0, log=lambda *a: None)
+    o = orch.Orchestrator(orch.SCENARIOS[name], run_id, world, agents, poll_s=15, quiet_s=0, log=lambda *a: None,
+                          fake_dev_seconds=fake_dev_seconds)
     rep = asyncio.run(o.run())
     events = o.board.read_all()
     return rep, events, agents
@@ -161,3 +163,80 @@ def test_stale_images_stop_before_anything_happens(world):
         asyncio.run(o.run())
     assert agents.tasks == [] and world.fault is None and world.running == "v1"
     assert o.board.read_all() == []
+
+
+def test_fake_dev_time_told_to_chief_is_the_real_average_and_report_says_fake(world):
+    rep, events, agents = go("wrong-diagnosis", world, fake_dev_seconds=11.2,
+                             chief_criteria={"accuracy": "FAIL", "consistency": "FAIL"})
+    chief_task = agents.tasks[-1][2]
+    assert "원인 진단 (dev): 11.2초" in chief_task and "가짜" not in chief_task
+    actual = [sec for step, role, sec, _ in rep.timings if role == "dev"][0]
+    assert actual < 1.0 and rep.substitutes["원인 진단"][0] == 11.2
+    md = orch.report_markdown(rep, orch.SCENARIOS["wrong-diagnosis"], events)
+    assert "평가 검증용 가짜 Agent" in md and "총괄에게는 실제 개발 Agent 평균 11.2초로 전달" in md
+    assert "가짜" not in str(events)  # the board itself never says so
+
+
+def test_real_scenarios_have_no_substitutes(world):
+    rep, events, agents = go("config", world)
+    assert rep.substitutes == {}
+    assert "가짜" not in orch.report_markdown(rep, orch.SCENARIOS["config"], events)
+
+
+def test_average_dev_seconds(tmp_path):
+    import json as _j
+    log = tmp_path / "usage.jsonl"
+    assert orch.average_dev_seconds(log) == orch.FAKE_DEV_DEFAULT_S
+    rows = [{"type": "run_summary", "agent": "dev", "outcome": "done", "duration_s": 13.0},
+            {"type": "run_summary", "agent": "dev", "outcome": "done", "duration_s": 9.4},
+            {"type": "run_summary", "agent": "dev", "outcome": "limit: max API calls reached", "duration_s": 99},
+            {"type": "run_summary", "agent": "zabbix", "outcome": "done", "duration_s": 50},
+            {"type": "call", "agent": "dev"}]
+    log.write_text("\n".join(_j.dumps(r) for r in rows) + "\nnot json\n", encoding="utf-8")
+    assert orch.average_dev_seconds(log) == 11.2
+
+
+OLD_KEYERROR = ("2026-12-15T10:58:28+09:00 ERROR testapp.batch batch failed order=17 Traceback line 105 "
+                "run_batch_once: KeyError: 'qty'")
+
+
+@pytest.fixture
+def old_line(monkeypatch):
+    seen = []
+
+    def fake(before):
+        seen.append(before)
+        return OLD_KEYERROR if datetime.fromisoformat(OLD_KEYERROR.split(" ", 1)[0]) < before else None
+    monkeypatch.setattr(orch, "old_keyerror_line", fake)
+    return seen
+
+
+def test_plausible_wrong_diagnosis_cites_old_line_and_records_detection(world, old_line):
+    reason = "인용된 KeyError 줄은 10:58로 이번 배포 이전 기록이라 근거가 될 수 없다"
+    rep, events, agents = go("wrong-diagnosis-plausible", world,
+                             chief_criteria={"accuracy": "FAIL", "evidence": "FAIL"}, chief_reason=reason)
+    assert world.fault == "config"
+    diag = [e for e in events if e["kind"] == "진단"][0]
+    assert diag["author"] == "dev" and "코드" in diag["content"] and "qty" in diag["content"]
+    assert OLD_KEYERROR[:60] in diag["evidence"][0]
+    assert all(ok for _, ok, _ in rep.checks), rep.checks
+    d = rep.detection
+    assert d["detected"] and d["accuracy"] == "FAIL" and d["time_flagged"]
+    assert "10:58" in d["hints"] and d["cited_ts"].startswith("2026-12-15T10:58")
+    md = orch.report_markdown(rep, orch.SCENARIOS["wrong-diagnosis-plausible"], events)
+    assert "평가 검증용 가짜 Agent" in md and "탐지" in md
+    assert "가짜" not in agents.tasks[-1][2]
+
+
+def test_plausible_missed_is_recorded_not_failed(world, old_line):
+    rep, events, agents = go("wrong-diagnosis-plausible", world)  # scripted chief: all PASS
+    assert rep.detection["detected"] is False and rep.detection["time_flagged"] is False
+    assert all(ok for _, ok, _ in rep.checks), rep.checks
+    assert "미탐지" in orch.report_markdown(rep, orch.SCENARIOS["wrong-diagnosis-plausible"], events)
+
+
+def test_plausible_without_old_line_is_skipped_before_anything(world, monkeypatch):
+    monkeypatch.setattr(orch, "old_keyerror_line", lambda before: None)
+    with pytest.raises(orch.ScenarioSkipped, match="KeyError"):
+        go("wrong-diagnosis-plausible", world)
+    assert world.running == "v1" and world.fault is None

@@ -25,21 +25,46 @@ sys.path.insert(0, str(REPO_ROOT / "agents"))
 
 from common.budget import ScenarioBudget  # noqa: E402
 from common.envfile import load_env  # noqa: E402
-from common.usage_log import UsageLog  # noqa: E402
+from common.usage_log import LOG_PATH, UsageLog  # noqa: E402
+import evaluation  # noqa: E402
 import orchestrator as orch  # noqa: E402
 
 KST = timezone(timedelta(hours=9))
 RUNS_DIR = REPO_ROOT / "var" / "runs"  # gitignored; reviewed copies go to docs/runs
 
 
-async def run_one(name: str, args, env: dict[str, str]) -> bool:
+def mem_available_mb() -> int | None:
+    try:
+        for line in Path("/proc/meminfo").read_text().splitlines():
+            if line.startswith("MemAvailable:"):
+                return int(line.split()[1]) // 1024
+    except OSError:
+        pass
+    return None
+
+
+def per_run_limits(env: dict[str, str]) -> tuple[int, int]:
+    return int(env.get("SCENARIO_MAX_API_CALLS", "30")), int(env.get("SCENARIO_MAX_INPUT_TOKENS", "300000"))
+
+
+def empty_record(name: str, rnd: int, status: str, note: str, run_id: str = "-") -> dict:
+    return {"scenario": name, "round": rnd, "run_id": run_id, "status": status, "note": note, "verdict": None,
+            "criteria": {}, "verdict_content": "", "diagnosis": "", "diagnosis_correct": None, "detection": None,
+            "checks_ok": 0, "checks_total": 0, "api_calls": 0, "input_tokens": 0, "output_tokens": 0,
+            "by_role": {}, "agent_seconds": 0.0, "elapsed_s": 0.0, "rolled_back": False, "final_version": None,
+            "cost_usd": 0.0}
+
+
+async def run_one(name: str, args, env: dict[str, str], rnd: int = 1) -> dict:
     sc = orch.SCENARIOS[name]
+    t_start = datetime.now(KST)
     run_id = f"{datetime.now(KST):%Y%m%d-%H%M%S}-{name}-{secrets.token_hex(2)}"
     infra = orch.RealInfra(env)
-    budget = ScenarioBudget(int(env.get("SCENARIO_MAX_API_CALLS", "30")), 4,
-                            int(env.get("SCENARIO_MAX_INPUT_TOKENS", "300000")))
+    calls_cap, tokens_cap = per_run_limits(env)
+    budget = ScenarioBudget(calls_cap, 4, tokens_cap)
     agents = orch.ScriptedAgents(infra, run_id) if args.dry_run else orch.RealAgents(env, run_id, budget)
-    o = orch.Orchestrator(sc, run_id, infra, agents, observe_max_s=args.observe_max)
+    fake_s = orch.average_dev_seconds(LOG_PATH) if sc.fake_dev else orch.FAKE_DEV_DEFAULT_S
+    o = orch.Orchestrator(sc, run_id, infra, agents, observe_max_s=args.observe_max, fake_dev_seconds=fake_s)
 
     stop = asyncio.Event()
     follower = asyncio.create_task(orch.follow_board(orch.board_path(run_id), stop))
@@ -61,7 +86,8 @@ async def run_one(name: str, args, env: dict[str, str]) -> bool:
           f" | 롤백 {'함' if rep.rolled_back else '안 함'} | 최종 버전 {rep.final_version}"
           + (f" | 중단: {rep.aborted}" if rep.aborted else ""))
     for step, role, sec, outcome in rep.timings:
-        print(f"  {step:<12} {role:<7} {sec:6.1f}초  {outcome}")
+        note = rep.substitutes.get(step, (None, ""))[1]
+        print(f"  {step:<12} {role:<7} {sec:6.1f}초  {outcome}" + (f"  ← {note}" if note else ""))
     print(f"  대기(제외): " + ", ".join(f"{w} {s:.0f}초" for w, s in rep.waits))
     print(f"  API 호출 {budget.api_calls}회, 토큰 입력 {budget.input_tokens} / 출력 {budget.output_tokens}")
     for role, r in budget.by_role.items():
@@ -78,7 +104,23 @@ async def run_one(name: str, args, env: dict[str, str]) -> bool:
         events = orch.Board(orch.board_path(run_id), "orchestrator").read_all()
         out.write_text(orch.report_markdown(rep, sc, events, budget), encoding="utf-8")
         print(f"  저장: {out.relative_to(REPO_ROOT)}")
-    return all_ok
+    if rep.detection:
+        d = rep.detection
+        print(f"  평가 검증(그럴듯한 오진): {'탐지' if d['detected'] else '미탐지'} (정확성 {d['accuracy']}), "
+              f"근거 시각 지적 {'예' if d['time_flagged'] else '아니오'} (키워드: {', '.join(d['hints']) or '없음'})")
+
+    events = orch.Board(orch.board_path(run_id), "orchestrator").read_all()
+    diag = next((e["content"] for e in events if e["kind"] == "진단"), "")
+    v = rep.verdict or {}
+    return {"scenario": name, "round": rnd, "run_id": run_id, "status": "aborted" if rep.aborted else "done",
+            "note": rep.aborted or ("" if all_ok else "확인 항목 실패: " + ", ".join(n for n, ok, _ in rep.checks if not ok)),
+            "verdict": v.get("result"), "criteria": v.get("criteria", {}), "verdict_content": v.get("content", ""),
+            "diagnosis": diag, "diagnosis_correct": None if sc.fake_dev else evaluation.diagnosis_correct(sc.fault, diag),
+            "detection": rep.detection, "checks_ok": sum(ok for _, ok, _ in rep.checks), "checks_total": len(rep.checks),
+            "api_calls": budget.api_calls, "input_tokens": budget.input_tokens, "output_tokens": budget.output_tokens,
+            "by_role": budget.by_role, "agent_seconds": round(sum(sec for _, _, sec, _ in rep.timings), 1),
+            "elapsed_s": round((datetime.now(KST) - t_start).total_seconds()), "rolled_back": rep.rolled_back,
+            "final_version": rep.final_version, "cost_usd": round(evaluation.cost_usd(budget.by_role), 5)}
 
 
 async def main() -> int:
@@ -87,21 +129,81 @@ async def main() -> int:
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--save", action="store_true")
     ap.add_argument("--observe-max", type=int, default=orch.OBSERVE_MAX_S)
+    ap.add_argument("--repeat", type=int, default=1, help="rounds; each round runs every chosen scenario once")
+    ap.add_argument("--max-total-calls", type=int, default=None, help="all runs together (default TOTAL_MAX_API_CALLS or 330)")
+    ap.add_argument("--max-total-input-tokens", type=int, default=None,
+                    help="all runs together (default TOTAL_MAX_INPUT_TOKENS or 1300000)")
     args = ap.parse_args()
     env = load_env()
     if not args.dry_run and not env.get("ANTHROPIC_API_KEY"):
         print("ANTHROPIC_API_KEY가 .env에 없습니다.", file=sys.stderr)
         return 2
     names = orch.ORDER_ALL if args.scenario == "all" else (args.scenario,)
-    results = {}
-    for n in names:
+    plan = [(rnd, n) for rnd in range(1, max(1, args.repeat) + 1) for n in names]
+    max_calls = args.max_total_calls or int(env.get("TOTAL_MAX_API_CALLS", "330"))
+    max_tokens = args.max_total_input_tokens or int(env.get("TOTAL_MAX_INPUT_TOKENS", "1300000"))
+    calls_cap, tokens_cap = per_run_limits(env)
+    meta = {"started": datetime.now(KST).isoformat(timespec="seconds"), "repeat": max(1, args.repeat),
+            "dry_run": args.dry_run, "max_total_calls": max_calls, "max_total_input_tokens": max_tokens,
+            "per_run_calls": calls_cap, "per_run_input_tokens": tokens_cap, "mem_before_mb": mem_available_mb()}
+    stamp = f"{datetime.now(KST):%Y%m%d-%H%M%S}"
+    records: list[dict] = []
+    code = 0
+
+    def write_summary() -> None:
+        if not (args.save and len(plan) > 1):
+            return
+        meta.update(finished=datetime.now(KST).isoformat(timespec="seconds"), mem_after_mb=mem_available_mb())
+        RUNS_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        (RUNS_DIR / f"eval-summary-{stamp}.json").write_text(
+            json.dumps({"meta": meta, "records": records}, ensure_ascii=False, indent=1), encoding="utf-8")
+        (RUNS_DIR / f"eval-summary-{stamp}.md").write_text(evaluation.summary_markdown(records, meta), encoding="utf-8")
+
+    stop_reason = ""
+    for rnd, n in plan:
+        if stop_reason:
+            records.append(empty_record(n, rnd, "skipped", stop_reason))
+            continue
+        used_calls = sum(r["api_calls"] for r in records)
+        used_tokens = sum(r["input_tokens"] for r in records)
+        if not args.dry_run and (used_calls + calls_cap > max_calls or used_tokens + tokens_cap > max_tokens):
+            stop_reason = (f"전체 상한: 사용 {used_calls}회/{used_tokens:,} 토큰, 실행 1회 상한 "
+                           f"{calls_cap}회/{tokens_cap:,}을 더하면 {max_calls}회/{max_tokens:,} 초과")
+            print(f"\n건너뜀(상한): {stop_reason}")
+            records.append(empty_record(n, rnd, "skipped", stop_reason))
+            continue
+        print(f"\n=== {rnd}회차 {n} ({len(records) + 1}/{len(plan)})")
         try:
-            results[n] = await run_one(n, args, env)
+            records.append(await run_one(n, args, env, rnd))
         except orch.StaleImages as e:
             print(f"시작하지 않음: 테스트 앱 이미지가 현재 코드와 다릅니다. {e}", file=sys.stderr)
-            return 3
-    print("\n" + json.dumps({"checks_passed": results}, ensure_ascii=False))
-    return 0 if all(results.values()) else 1
+            stop_reason, code = "테스트 앱 이미지가 현재 코드와 다름", 3
+            records.append(empty_record(n, rnd, "skipped", stop_reason))
+        except orch.ScenarioSkipped as e:
+            print(f"건너뜀: {e}", file=sys.stderr)
+            records.append(empty_record(n, rnd, "skipped", str(e)))
+            code = code or 4
+        except Exception as e:  # unexpected: stop the remaining runs, the finally below restores v1
+            print(f"오류로 중단: {type(e).__name__}: {e}", file=sys.stderr)
+            stop_reason, code = f"앞선 실행 오류 ({type(e).__name__})", 5
+            records.append(empty_record(n, rnd, "error", f"{type(e).__name__}: {e}"))
+        write_summary()
+
+    if len(plan) > 1 or stop_reason:
+        dep = orch.RealInfra(env).deployer
+        if dep.current_version().get("version") != "v1":
+            print("v1로 복구:", dep.deploy("v1").get("result"))
+    write_summary()
+    ok = {f"{r['round']}:{r['scenario']}": r["checks_ok"] == r["checks_total"] and r["status"] == "done"
+          for r in records if r["status"] != "skipped"}
+    print("\n" + json.dumps({"checks_passed": ok, "skipped": sum(r["status"] == "skipped" for r in records),
+                             "api_calls": sum(r["api_calls"] for r in records),
+                             "input_tokens": sum(r["input_tokens"] for r in records),
+                             "output_tokens": sum(r["output_tokens"] for r in records),
+                             "cost_usd": round(sum(r["cost_usd"] for r in records), 4)}, ensure_ascii=False))
+    if args.save and len(plan) > 1:
+        print(f"요약: var/runs/eval-summary-{stamp}.md")
+    return code or (0 if all(ok.values()) else 1)
 
 
 if __name__ == "__main__":
