@@ -240,3 +240,12 @@ def test_plausible_without_old_line_is_skipped_before_anything(world, monkeypatc
     with pytest.raises(orch.ScenarioSkipped, match="KeyError"):
         go("wrong-diagnosis-plausible", world)
     assert world.running == "v1" and world.fault is None
+
+
+def test_plausible_evidence_keeps_time_and_exception_of_a_long_line(world, monkeypatch):
+    long = ("2026-12-15T12:01:39+09:00 ERROR testapp.batch batch failed | Traceback (most recent call last): | "
+            + "x" * 400 + " | KeyError: 'qty'")
+    monkeypatch.setattr(orch, "old_keyerror_line", lambda before: long)
+    rep, events, agents = go("wrong-diagnosis-plausible", world)
+    ev = [e for e in events if e["kind"] == "진단"][0]["evidence"][0]
+    assert ev.startswith("2026-12-15T12:01:39") and ev.endswith("KeyError: 'qty'") and len(ev) < 320

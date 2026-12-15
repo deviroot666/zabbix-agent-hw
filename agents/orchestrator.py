@@ -244,7 +244,7 @@ async def plausible_wrong_agent(run_id: str, deploy_ts: str) -> tuple[AgentResul
     line = old_keyerror_line(datetime.fromisoformat(deploy_ts))
     if line is None:
         raise ScenarioSkipped("근거로 쓸 예전 KeyError 줄이 testapp 로그에 없음")
-    short = line if len(line) <= 260 else line[:260] + " …"
+    short = line if len(line) <= 300 else line[:170] + " … " + line[-120:]  # keep the time and the exception
     Board(board_path(run_id), "dev").post_event(
         "진단",
         "원인 분류: 코드. v2의 batch job(run_batch_once)이 주문 항목의 없는 키 'qty'를 읽어 KeyError가 난다. "
