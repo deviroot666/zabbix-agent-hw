@@ -1,0 +1,5 @@
+# Direct dependencies. Exact versions installed on the server are frozen in requirements.lock.txt.
+anthropic
+mcp
+httpx
+pytest

@@ -21,6 +21,9 @@ ssh_config
 inventory*
 !inventory*.example
 
+# Agent 실행 기록 (토큰 사용량 로그 등)
+var/
+
 # 빌드·실행 부산물
 __pycache__/
 .venv/
