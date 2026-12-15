@@ -1,0 +1,58 @@
+# Read-only demo dashboard (SPEC 16, phase 1) as a system service run by ubuntu (not root).
+# Install a copy (root-owned) instead of linking, so nothing in the repository can change the unit:
+#   sudo install -o root -g root -m 644 dashboard/zbx-dashboard.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl start zbx-dashboard
+# Not enabled: after a reboot it stays off until started again (start before a demo).
+# Reach it through an SSH tunnel: ssh -N -L 8765:127.0.0.1:8765 lighthouse -> http://127.0.0.1:8765/
+# Secrets: none. Phase 1 reads only var/board/*.jsonl and calls no API, so no EnvironmentFile;
+# InaccessiblePaths below hides the secret files from the service entirely.
+# (Phase 2, Zabbix panel: the server reads .env itself through agents/common/envfile.py; values are
+#  never written here.)
+
+[Unit]
+Description=zabbix-agent-hw read-only dashboard (127.0.0.1:8765)
+After=network.target
+# stop retrying after 5 failed starts within 5 minutes
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=ubuntu
+Group=ubuntu
+WorkingDirectory=/home/ubuntu/zabbix-agent-hw
+# 127.0.0.1 is fixed in the code; ports 8080, 10050 and 10051 are refused by the code
+ExecStart=/home/ubuntu/zabbix-agent-hw/.venv/bin/python dashboard/dash_server.py --port 8765
+Environment=PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+Restart=on-failure
+RestartSec=5
+
+# resource limits (CLAUDE.md rule 5)
+MemoryMax=64M
+MemoryHigh=48M
+MemorySwapMax=0
+CPUQuota=25%
+TasksMax=32
+
+# hardening: read-only everywhere, no privileges, network limited to localhost
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_UNIX
+IPAddressDeny=any
+IPAddressAllow=localhost
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+# secret files and folders are not even readable by the service ("-": skip if missing).
+# Phase 2 (Zabbix panel) decides again whether .env is needed.
+InaccessiblePaths=-/home/ubuntu/zabbix-agent-hw/.env -/home/ubuntu/zabbix-agent-hw/infra/zabbix/.env -/home/ubuntu/.ssh -/home/ubuntu/backup_20261214
+
+[Install]
+WantedBy=multi-user.target
