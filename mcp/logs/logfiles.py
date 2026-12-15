@@ -35,6 +35,9 @@ DEFAULT_LOGS: dict[str, tuple[str, list[Path]]] = {
                 [Path("/var/log/testapp/app.log"), Path("/var/log/testapp/app.log.1")]),
     "deploy": ("test app deploy/rollback history, one JSON object per line",
                [REPO_ROOT / "var" / "deploy_history.jsonl"]),
+    "testapp-candidate": ("fix candidate of the test app, only during a fix scenario (+09:00)",
+                          [Path("/var/log/testapp-candidate/app.log"),
+                           Path("/var/log/testapp-candidate/app.log.1")]),
 }
 
 

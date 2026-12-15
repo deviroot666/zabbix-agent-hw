@@ -15,15 +15,21 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
-ALLOWED = ("v1", "v2")
+ALLOWED = ("v1", "v2", "v3", "v4")
+FIX_TAG = re.compile(r"v[34]-fix-[0-9a-f]{6}")  # images built from an accepted fix (orchestrator only)
 PROJECT = "testapp"
 CONTAINER = "testapp"
+CANDIDATE = "testapp-candidate"
+CANDIDATE_NET = "testapp-candidate"   # docker network created with --internal (no way out)
+CANDIDATE_LOG_DIR = "/var/log/testapp-candidate"
+TEST_IMAGE = "testapp-test:latest"    # sandbox image for the fix stage's tests
 REPO_ROOT = Path(__file__).resolve().parents[1]
 COMPOSE_FILE = REPO_ROOT / "testapp" / "compose.yaml"
 HISTORY = REPO_ROOT / "var" / "deploy_history.jsonl"
@@ -46,7 +52,8 @@ class DeployError(Exception):
 
 
 IMAGE_LABEL = "testapp.commit"
-IMAGE_SOURCES = ("testapp/app.py", "testapp/Dockerfile")  # what goes into the image
+IMAGE_SOURCES = ("testapp/app.py", "testapp/Dockerfile", "testapp/src_v3/app.py", "testapp/src_v4/app.py",
+                 "testapp/Dockerfile.test")  # what goes into the images
 
 
 def _git(args: list[str]) -> subprocess.CompletedProcess:
@@ -59,10 +66,10 @@ def _default_runner(cmd: list[str], extra_env: dict[str, str] | None = None) -> 
     return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=CMD_TIMEOUT_S, check=False)
 
 
-def validate(version: str) -> str:
-    if version not in ALLOWED:
-        raise DeployError(f"version must be one of {', '.join(ALLOWED)} (got {version!r})")
-    return version
+def validate(version: str, allow_fix: bool = False) -> str:
+    if version in ALLOWED or (allow_fix and isinstance(version, str) and FIX_TAG.fullmatch(version)):
+        return version
+    raise DeployError(f"version must be one of {', '.join(ALLOWED)} (got {version!r})")
 
 
 class Deployer:
@@ -86,9 +93,10 @@ class Deployer:
         the image sources (app.py, Dockerfile) are unchanged between it and the working tree."""
         dirty = git(["status", "--porcelain", "--", *IMAGE_SOURCES]).stdout.strip()
         out = {}
-        for v in ALLOWED:
+        images = {v: f"testapp:{v}" for v in ALLOWED} | {"test": TEST_IMAGE}
+        for v, image in images.items():
             r = self.run(["docker", "image", "inspect", "--format",
-                          "{{index .Config.Labels \"" + IMAGE_LABEL + "\"}}", f"testapp:{v}"], None)
+                          "{{index .Config.Labels \"" + IMAGE_LABEL + "\"}}", image], None)
             label = r.stdout.strip() if r.returncode == 0 else ""
             if r.returncode != 0:
                 out[v] = {"commit": None, "fresh": False, "reason": "image not built"}
@@ -123,8 +131,8 @@ class Deployer:
         return out
 
     # ---- actions ------------------------------------------------------------
-    def deploy(self, version: str, action: str = "deploy") -> dict:
-        validate(version)
+    def deploy(self, version: str, action: str = "deploy", allow_fix: bool = False) -> dict:
+        validate(version, allow_fix)
         fault = self._fault()
         before = self.current_version()
         img = self.run(["docker", "image", "inspect", "--format", "{{.Id}}", f"testapp:{version}"], None)
@@ -147,6 +155,53 @@ class Deployer:
         probe = self.run(["docker", "exec", CONTAINER, "python", "-c", HEALTH_PROBE], None)
         health = int(probe.stdout.strip()) if probe.returncode == 0 and probe.stdout.strip().isdigit() else None
         return self._record(action, before, version, "started", health=health)
+
+    # ---- fix stage: candidate container (SPEC 17, layer 5) ------------------------------
+    def candidate_network_ok(self) -> tuple[bool, str]:
+        """The candidate network must exist, be internal (no route out) and have zabbix-server on it."""
+        r = self.run(["docker", "network", "inspect", "-f",
+                      "{{.Internal}} {{range .Containers}}{{.Name}},{{end}}", CANDIDATE_NET], None)
+        if r.returncode != 0:
+            return False, f"network {CANDIDATE_NET} does not exist (scripts/setup-candidate-net.sh)"
+        internal, _, members = r.stdout.strip().partition(" ")
+        if internal != "true":
+            return False, f"network {CANDIDATE_NET} is not internal"
+        if "zabbix-server" not in members:
+            return False, f"zabbix-server is not on {CANDIDATE_NET}"
+        return True, "ok"
+
+    def start_candidate(self, tag: str) -> dict:
+        """Run a fix image as the separate container testapp-candidate. The running testapp is untouched."""
+        validate(tag, allow_fix=True)
+        if not FIX_TAG.fullmatch(tag):
+            raise DeployError("a candidate must be a fix image")
+        self.remove_candidate()
+        r = self.run(["docker", "run", "-d", "--name", CANDIDATE, "--hostname", CANDIDATE,
+                      "--network", CANDIDATE_NET, "--memory", "64m", "--memory-swap", "64m",
+                      "--pids-limit", "64", "--cpus", "0.5", "--read-only", "--tmpfs", "/tmp",
+                      "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+                      "-e", "ORDERS_BACKEND=memory", "-e", f"APP_LOG={CANDIDATE_LOG_DIR}/app.log",
+                      "-v", f"{CANDIDATE_LOG_DIR}:{CANDIDATE_LOG_DIR}",
+                      "--log-opt", "max-size=10m", "--log-opt", "max-file=3",
+                      f"testapp:{tag}"], None)
+        rec = {"ts": datetime.now(KST).isoformat(timespec="seconds"), "action": "candidate", "to": tag,
+               "result": "started" if r.returncode == 0 else "failed"}
+        if r.returncode != 0:
+            rec["detail"] = r.stderr.strip()[-300:]
+        return rec
+
+    def candidate_status(self) -> str:
+        r = self.run(["docker", "inspect", "-f", "{{.State.Status}}", CANDIDATE], None)
+        return r.stdout.strip() if r.returncode == 0 else "absent"
+
+    def remove_candidate(self) -> None:
+        self.run(["docker", "rm", "-f", CANDIDATE], None)  # only this fixed name
+
+    def promote(self, tag: str) -> dict:
+        """Replace the running test app with an accepted fix image (after candidate PASS)."""
+        if not FIX_TAG.fullmatch(str(tag)):
+            raise DeployError("only a fix image can be promoted")
+        return self.deploy(tag, action="promote", allow_fix=True)
 
     def rollback(self) -> dict:
         cur = self.current_version()["version"]

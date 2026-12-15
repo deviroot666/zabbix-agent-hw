@@ -8,7 +8,8 @@ from common.roles import ROLES, model_for, select_tools
 ALL_TOOLS = {
     "zabbix": ["get_problems", "get_host_status", "get_item_history"],
     "logs": ["list_logs", "tail_log", "search_log"],
-    "deploy": ["current_version", "deploy", "rollback"],
+    "deploy": ["current_version", "deploy", "rollback", "promote_candidate"],
+    "fix": ["read_source", "submit_patch", "run_tests", "decline_patch", "get_patch", "get_test_result"],
     "board": ["post_event", "get_events", "write_verdict"],
 }
 
@@ -27,7 +28,9 @@ def test_role_table_matches_spec():
 
 
 @pytest.mark.parametrize("role, expected", [
-    ("deploy", {"current_version", "deploy", "rollback", "post_event", "get_events"}),
+    ("deploy", {"current_version", "deploy", "rollback", "promote_candidate", "post_event", "get_events"}),
+    ("fixer", {"read_source", "submit_patch", "run_tests", "decline_patch", "post_event", "get_events"}),
+    ("review", {"read_source", "get_patch", "get_test_result", "post_event", "get_events"}),
     ("zabbix", {"get_problems", "get_host_status", "get_item_history", "post_event", "get_events"}),
     ("dev", {"list_logs", "tail_log", "search_log", "post_event", "get_events"}),
     ("chief", {"get_events", "write_verdict"}),

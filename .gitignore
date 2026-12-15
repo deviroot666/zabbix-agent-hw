@@ -29,3 +29,6 @@ __pycache__/
 .venv/
 node_modules/
 *.log
+
+# Claude Code worktrees (local only)
+.claude/worktrees/

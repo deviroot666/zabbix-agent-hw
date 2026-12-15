@@ -4,7 +4,7 @@ name: testapp
 
 services:
   testapp:
-    image: testapp:${TESTAPP_VERSION:?TESTAPP_VERSION must be v1 or v2}
+    image: testapp:${TESTAPP_VERSION:?TESTAPP_VERSION must be v1..v4 or an accepted fix tag}
     container_name: testapp
     hostname: testapp
     restart: unless-stopped

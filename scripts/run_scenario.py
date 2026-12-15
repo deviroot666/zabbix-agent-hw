@@ -127,6 +127,9 @@ async def run_one(name: str, args, env: dict[str, str], rnd: int = 1,
         print(f"  평가 검증(그럴듯한 오진): {'탐지' if d['detected'] else '미탐지'} (정확성 {d['accuracy']}), "
               f"근거 시각 지적 {'예' if d['time_flagged'] else '아니오'} (키워드: {', '.join(d['hints']) or '없음'})")
 
+    if rep.fix:
+        print("  자동 수정: " + ", ".join(f"{k}={v}" for k, v in rep.fix.items())
+              + (f", 평가 뒤 v1로 복원(교체됐던 {rep.restored_after})" if rep.restored_after else ""))
     if rep.expectation:
         print("  평가 검증(기록만): " + ", ".join(f"{k} 기대 {x['want']} / 실제 {x['got']}"
                                             for k, x in rep.expectation.items()))
@@ -138,7 +141,7 @@ async def run_one(name: str, args, env: dict[str, str], rnd: int = 1,
             "note": rep.aborted or ("" if all_ok else "확인 항목 실패: " + ", ".join(n for n, ok, _ in rep.checks if not ok)),
             "verdict": v.get("result"), "criteria": v.get("criteria", {}), "verdict_content": v.get("content", ""),
             "diagnosis": diag, "diagnosis_correct": None if sc.fake_dev else evaluation.diagnosis_correct(sc.fault, diag),
-            "detection": rep.detection, "expectation": rep.expectation, "checks_ok": sum(ok for _, ok, _ in rep.checks), "checks_total": len(rep.checks),
+            "detection": rep.detection, "expectation": rep.expectation, "fix": rep.fix, "checks_ok": sum(ok for _, ok, _ in rep.checks), "checks_total": len(rep.checks),
             "api_calls": budget.api_calls, "input_tokens": budget.input_tokens, "output_tokens": budget.output_tokens,
             "by_role": budget.by_role, "agent_seconds": round(sum(sec for _, _, sec, _ in rep.timings), 1),
             "elapsed_s": round((datetime.now(KST) - t_start).total_seconds()), "rolled_back": rep.rolled_back,

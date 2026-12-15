@@ -18,7 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "mcp" / "board"))
 from board_store import CRITERIA, CRITERIA_KO  # noqa: E402
 
 # official list prices, USD per million tokens (input, output)
-PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00)}
+PRICES = {"claude-haiku-5-5": (0.10, 0.50), "claude-sonnet-5-5": (2.00, 10.00), "claude-opus-5-5": (4.00, 20.00)}
 
 # keyword check of the real dev agent's diagnosis: (category word, key term)
 DIAGNOSIS_KEYS = {"config": ("설정", "ORDERS_BACKEND_URL"), "batch": ("코드", "qty")}

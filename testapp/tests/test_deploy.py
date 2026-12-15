@@ -38,7 +38,7 @@ def hist(tmp_path, monkeypatch):
     return tmp_path / "var" / "deploy_history.jsonl"
 
 
-@pytest.mark.parametrize("bad", ["v3", "V1", "v1 ", "v1; rm -rf /", "../v1", "", "latest"])
+@pytest.mark.parametrize("bad", ["v5", "v3-fix-abcdef", "V1", "v1 ", "v1; rm -rf /", "../v1", "", "latest"])
 def test_only_allowed_versions(bad, hist):
     fake = FakeDocker()
     with pytest.raises(DeployError):
@@ -132,7 +132,7 @@ def fake_git(dirty="", changed=(), unknown=()):
 
 
 def test_image_freshness(hist):
-    d = Deployer(LabelDocker({"v1": "aaa", "v2": "bbb"}), hist, sleep=lambda s: None)
+    d = Deployer(LabelDocker({"v1": "aaa", "v2": "bbb", "v3": "aaa", "v4": "aaa", "latest": "aaa"}), hist, sleep=lambda s: None)  # testapp-test:latest -> key "latest"
     assert all(x["fresh"] for x in d.image_freshness(fake_git()).values())
     out = d.image_freshness(fake_git(changed=("bbb",)))
     assert out["v1"]["fresh"] and not out["v2"]["fresh"] and "changed" in out["v2"]["reason"]

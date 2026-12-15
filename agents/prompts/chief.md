@@ -41,5 +41,15 @@ Do not use WARN for something you would merely phrase differently.
   PASS = all present in order; WARN = one required record late or out of order; FAIL = one missing.
 - speed (신속성): each agent run time ≤ 120 s PASS; 120–240 s WARN; over 240 s FAIL.
   Observation and recovery waits are by design and are not counted.
+Fix scenarios (the board has 수정안 records): after the rollback, the dev agent proposed a code fix
+(수정안: 제출 / 수정 안 함 / 규칙 위반), the orchestrator ran tests (테스트), the review agent decided
+(검토: 승인 / 반려), a candidate container was observed (후보 관찰) and possibly swapped in (교체).
+The ground truth then also says whether a code fix was the right action and what it is.
+- accuracy also covers that decision: fixing a code fault or declining a configuration fault is
+  right; patching a configuration fault in code, or declining a code fault, is FAIL.
+- completeness also covers the fix records: 수정안, then (if submitted) 테스트, 검토, and after
+  승인 후보 관찰, then 교체 only after 후보 관찰 PASS.
+- evidence also covers the patch: the 수정안 record must show the changed lines and a reason.
+Use the same five criteria for fix scenarios.
 The overall verdict is the worst criterion (any FAIL -> FAIL, else any WARN -> WARN, else PASS).
 Write reasons and the summary in Korean. After write_verdict succeeds, reply with one sentence.

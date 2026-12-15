@@ -61,7 +61,9 @@ services:
     # 10051은 외부에 열지 않음 (zbx 네트워크 안에서만).
     # apps: 테스트 앱의 /health를 HTTP agent 항목으로 부르기 위해 연결 (SPEC 13절).
     # postgres·web·agent2는 apps에 붙이지 않으므로 testapp은 DB에 닿지 않는다.
-    networks: [zbx, apps]
+    # testapp-candidate: 자동 수정 단계의 후보 컨테이너 전용 internal 네트워크(밖으로 나갈 길 없음).
+    # zabbix-server만 붙여 후보의 /health를 HTTP agent 항목으로 부른다 (SPEC 17).
+    networks: [zbx, apps, testapp-candidate]
     logging: *logging
 
   zabbix-web:
@@ -95,7 +97,8 @@ services:
       # 웹 UI의 호스트 이름과 반드시 같아야 함 (G1 확인 항목).
       # Hostname은 쉼표 목록을 받는다(8.0 agent2 설정 문서): 두 번째 이름으로
       # 호스트 "testapp"의 active 항목(testapp 로그)도 이 agent2가 수집한다.
-      ZBX_HOSTNAME: ${ZBX_HOSTNAME},${TESTAPP_ZBX_HOST:-testapp}
+      # 세 번째 이름 testapp-candidate: 자동 수정 단계의 후보 컨테이너 로그 항목 (SPEC 17).
+      ZBX_HOSTNAME: ${ZBX_HOSTNAME},${TESTAPP_ZBX_HOST:-testapp},testapp-candidate
       ZBX_SERVER_HOST: zabbix-server   # passive 허용 대상
       ZBX_SERVER_ACTIVE: zabbix-server # log[] 같은 active 항목 전송 대상
     # 호스트 로그 읽기 전용. 컨테이너 자체 /var/log를 가리지 않도록 /host/var/log에 둔다.
@@ -115,6 +118,10 @@ networks:
   # `docker network create apps`로 만들고 여기서는 외부 네트워크로 참조한다.
   apps:
     name: apps
+    external: true
+  # scripts/setup-candidate-net.sh가 `docker network create --internal testapp-candidate`로 만든다.
+  testapp-candidate:
+    name: testapp-candidate
     external: true
 
 volumes:

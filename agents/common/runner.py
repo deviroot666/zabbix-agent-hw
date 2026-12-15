@@ -21,7 +21,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from common.budget import ScenarioBudget
-from common.roles import ROLES, SERVERS, Role, model_for, select_tools
+from common.roles import FIX_ROLE_OF, ROLES, SERVERS, Role, model_for, select_tools
 from common.usage_log import UsageLog
 
 TOOL_RESULT_MAX_CHARS = 20_000
@@ -61,13 +61,13 @@ def _trace(role: str, msg: str) -> None:
 
 
 async def _create(claude, role: Role, model: str, effort: str, system: str, tools: list, messages: list):
-    if role.chief:
-        # Sonnet 5.5: on a safety refusal the API re-runs the request on a fallback model
+    if role.uses_fallback:
+        # Sonnet 5.5 / Opus 5.5: on a safety refusal the API re-runs the request on a fallback model
         return await claude.beta.messages.create(
-            model=model, max_tokens=8000, system=system, tools=tools, messages=messages,
-            output_config={"effort": effort}, betas=[FALLBACK_BETA], fallbacks="default")
+            model=model, max_tokens=8000 if role.chief else role.max_tokens, system=system, tools=tools,
+            messages=messages, output_config={"effort": effort}, betas=[FALLBACK_BETA], fallbacks="default")
     return await claude.messages.create(
-        model=model, max_tokens=4000, system=system, tools=tools, messages=messages,
+        model=model, max_tokens=role.max_tokens, system=system, tools=tools, messages=messages,
         output_config={"effort": effort})
 
 
@@ -85,7 +85,11 @@ async def run_agent(role_name: str, task: str, *, run_id: str, env: dict[str, st
             spec = SERVERS[name]
             senv = {k: env[k] for k in spec.env_keys if k in env}
             if name == "board":
-                senv |= {"BOARD_ROLE": role.name, "BOARD_RUN_ID": run_id}
+                senv |= {"BOARD_ROLE": role.author, "BOARD_RUN_ID": run_id}
+            elif name == "fix":
+                senv |= {"FIX_ROLE": FIX_ROLE_OF[role.name], "FIX_RUN_ID": run_id}
+            elif name == "deploy":
+                senv |= {"DEPLOY_RUN_ID": run_id}
             params = StdioServerParameters(command=sys.executable, args=[str(spec.script)], env=senv)
             read, write = await stack.enter_async_context(stdio_client(params))
             session = await stack.enter_async_context(ClientSession(read, write))
@@ -118,7 +122,7 @@ async def run_agent(role_name: str, task: str, *, run_id: str, env: dict[str, st
             if served not in res.served_models:
                 res.served_models.append(served)
             budget.record(role.name, served, resp.usage)
-            extra = {"iterations": _iterations(resp.usage)} if role.chief else {}
+            extra = {"iterations": _iterations(resp.usage)} if role.uses_fallback else {}
             log.record_call(call_no, resp.usage, resp.stop_reason, served_model=served, **extra)
             res.api_calls += 1
 

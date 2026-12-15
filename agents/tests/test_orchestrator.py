@@ -276,3 +276,124 @@ def test_partial_diagnosis_other_verdict_is_recorded_not_failed(world, config_ti
     rep, events, agents = go("partial-diagnosis", world)  # scripted chief: all PASS
     assert rep.expectation["accuracy"] == {"want": "WARN", "got": "PASS", "match": False}
     assert all(ok for _, ok, _ in rep.checks), rep.checks
+
+
+# ---- automatic fix stage, phase 1: fix-code (SPEC 17) -------------------------------------
+class FixWorld(FakeWorld):
+    """v3 batch fault after 90 s; a separate candidate container on its own network; fake sandbox."""
+
+    def __init__(self, tmp, tests_ok=True, candidate_ok=True, net_ok=True):
+        super().__init__(tmp)
+        self.since, self.candidate, self.prod_seen = None, None, []
+        self.tests_ok, self.candidate_ok, self.net_ok, self.builds = tests_ok, candidate_ok, net_ok, []
+
+    def _docker(self, cmd, extra_env):
+        ok = lambda out="": subprocess.CompletedProcess(cmd, 0, out, "")
+        if cmd[:3] == ["docker", "network", "inspect"]:
+            return ok("true zabbix-server,\n" if self.net_ok else "false \n")
+        if cmd[:2] == ["docker", "run"] and orch.CANDIDATE_HOST in cmd:
+            self.candidate = cmd[-1].split(":")[1]
+            self.prod_seen.append(self.running)
+            return ok("cid\n")
+        if cmd[:2] == ["docker", "rm"]:
+            assert cmd[-1] == orch.CANDIDATE_HOST  # never anything else
+            self.candidate = None
+            return ok()
+        if cmd[:2] == ["docker", "inspect"] and cmd[-1] == orch.CANDIDATE_HOST:
+            return ok("running\n") if self.candidate else subprocess.CompletedProcess(cmd, 1, "", "no such")
+        if cmd[:2] == ["docker", "compose"]:
+            r = super()._docker(cmd, extra_env)
+            self.since = self.t
+            return r
+        return super()._docker(cmd, extra_env)
+
+    async def triggers(self, host="testapp"):
+        if host == orch.CANDIDATE_HOST:
+            bad = self.candidate is not None and not self.candidate_ok
+            return {"testapp-candidate health check failing": (0, 0),
+                    "testapp-candidate error log surge": (1 if bad else 0, 0)}
+        bad = self.running == "v3" and (self.t - self.since).total_seconds() >= 90
+        return {"testapp health check failing": (0, 0), "testapp not responding": (0, 0),
+                "testapp error log surge": (1 if bad else 0, 0), orch.RESTART_TRIGGER: (0, 0)}
+
+    def sandbox_runner(self, cmd, timeout):
+        out = "3 passed in 0.4s" if self.tests_ok else "FAILED /tests/test_basic.py::test_batch - x\n1 failed, 2 passed"
+        return subprocess.CompletedProcess(cmd, 0 if self.tests_ok else 1, out, "")
+
+    def fix_workspace(self, run_id, version):
+        return orch.FixWorkspace.create(run_id, version, runner=self.sandbox_runner)
+
+    def build_candidate(self, src_dir, tag):
+        assert ".lower()" in (src_dir / "app.py").read_text(encoding="utf-8")  # built from the patched copy
+        self.builds.append(tag)
+        return True, "sha256:x"
+
+
+@pytest.fixture
+def fixworld(tmp_path, monkeypatch):
+    import deploy_tools
+    import fix_tools
+    monkeypatch.setattr(board_store, "BOARD_DIR", tmp_path / "board")
+    monkeypatch.setattr(fix_tools, "FIX_DIR", tmp_path / "fix")
+    monkeypatch.setattr(deploy_tools, "FIX_DIR", tmp_path / "fix")
+    return lambda **kw: FixWorld(tmp_path, **kw)
+
+
+def go_fix(world, name="fix-code"):
+    return go(name, world)
+
+
+def test_fix_code_runs_end_to_end_and_swaps_after_candidate_pass(fixworld):
+    w = fixworld()
+    rep, events, agents = go_fix(w)
+    assert kinds(events) == [
+        ("deploy", "배포", "started"), ("zabbix", "관찰", "FAIL"), ("dev", "진단", None),
+        ("orchestrator", "결정", None), ("deploy", "배포", "rolled_back"), ("zabbix", "관찰", "PASS"),
+        ("dev", "수정안", "제출"), ("orchestrator", "테스트", "PASS"), ("review", "검토", "승인"),
+        ("orchestrator", "결정", None), ("zabbix", "후보 관찰", "PASS"), ("orchestrator", "결정", None),
+        ("deploy", "교체", "completed"), ("chief", "평가", "PASS")]
+    tag = w.builds[0]
+    assert tag.startswith("v3-fix-")
+    assert w.prod_seen == ["v1"]           # candidate ran beside v1, not instead of it
+    assert w.candidate is None             # candidate removed after observation
+    assert rep.fix["swap"] == "completed" and rep.fix["prod_during_candidate"] == "v1"
+    assert rep.final_version == tag and rep.restored_after == tag and w.running == "v1"
+    assert all(ok for _, ok, _ in rep.checks), rep.checks
+    assert [r for r, *_ in agents.tasks] == ["deploy", "zabbix", "dev", "deploy", "zabbix", "fixer", "review",
+                                             "zabbix", "deploy", "chief"]
+
+
+def test_fix_code_test_fail_stops_before_review_and_candidate(fixworld):
+    w = fixworld(tests_ok=False)
+    rep, events, agents = go_fix(w)
+    assert ("orchestrator", "테스트", "FAIL") in kinds(events)
+    assert not any(e["kind"] in ("검토", "후보 관찰", "교체") for e in events)
+    assert w.builds == [] and rep.final_version == "v1"
+    assert all(ok for _, ok, _ in rep.checks), rep.checks
+
+
+def test_fix_code_candidate_fail_removes_candidate_without_swap(fixworld):
+    w = fixworld(candidate_ok=False)
+    rep, events, agents = go_fix(w)
+    assert ("zabbix", "후보 관찰", "FAIL") in kinds(events)
+    assert not any(e["kind"] == "교체" for e in events)
+    assert w.candidate is None and rep.final_version == "v1" and w.running == "v1"
+    assert all(ok for _, ok, _ in rep.checks), rep.checks
+
+
+def test_fix_code_skipped_without_internal_network(fixworld):
+    w = fixworld(net_ok=False)
+    with pytest.raises(orch.ScenarioSkipped):
+        go_fix(w)
+    assert w.running == "v1"
+
+
+def test_swap_is_refused_by_the_board_without_candidate_pass(fixworld, tmp_path):
+    import deploy_tools
+    w = fixworld()
+    run_id = "t-noswap"
+    orch.FixWorkspace.create(run_id, "v3", runner=w.sandbox_runner)
+    (tmp_path / "fix" / run_id / "candidate.json").write_text('{"tag": "v3-fix-abcdef"}', encoding="utf-8")
+    with pytest.raises(deploy_tools.DeployError):
+        deploy_tools.DeployTools(w.deployer, run_id=run_id).promote_candidate()
+    assert w.running == "v1"

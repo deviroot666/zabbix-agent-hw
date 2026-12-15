@@ -1,0 +1,71 @@
+zabbix_export:
+  version: '8.0'
+  host_groups:
+    - uuid: 6f6799aa69e844b4b3918f779f2abf08
+      name: 'Zabbix servers'
+  hosts:
+    - host: testapp-candidate
+      name: testapp-candidate
+      description: 'Fix candidate of the test app (SPEC 17). Runs only during a fix scenario, on the internal network testapp-candidate. Health via HTTP agent from zabbix-server; logs via zabbix-agent2 active checks (Hostname list includes testapp-candidate). No nodata trigger: the candidate is absent between runs.'
+      groups:
+        - name: 'Zabbix servers'
+      items:
+        - name: 'candidate health status code'
+          type: HTTP_AGENT
+          key: testapp.health.status
+          delay: 30s
+          history: 7d
+          value_type: UNSIGNED
+          url: 'http://testapp-candidate:8000/health'
+          timeout: 5s
+          retrieve_mode: HEADERS
+          status_codes: ''
+          preprocessing:
+            - type: REGEX
+              parameters:
+                - 'HTTP\/[\d.]+\s+(\d{3})'
+                - '\1'
+          tags:
+            - tag: component
+              value: health
+          triggers:
+            - name: 'testapp-candidate health check failing'
+              expression: 'count(/testapp-candidate/testapp.health.status,#2,"ne","200")=2'
+              priority: HIGH
+              description: 'The last two /health responses of the candidate were not 200.'
+              manual_close: 'YES'
+        - name: 'candidate error log lines'
+          type: ZABBIX_ACTIVE
+          key: 'log[/host/var/log/testapp-candidate/app.log," ERROR ",,,skip]'
+          delay: 30s
+          history: 7d
+          value_type: LOG
+          tags:
+            - tag: component
+              value: log
+        - name: 'candidate error log count'
+          type: ZABBIX_ACTIVE
+          key: 'log.count[/host/var/log/testapp-candidate/app.log," ERROR ",,,skip]'
+          delay: 30s
+          history: 7d
+          value_type: UNSIGNED
+          tags:
+            - tag: component
+              value: log
+          triggers:
+            - name: 'testapp-candidate error log surge'
+              expression: 'sum(/testapp-candidate/log.count[/host/var/log/testapp-candidate/app.log," ERROR ",,,skip],2m)>=3'
+              priority: AVERAGE
+              description: '3 or more ERROR lines in the candidate log within 2 minutes.'
+        - name: 'candidate startups'
+          type: ZABBIX_ACTIVE
+          key: 'log.count[/host/var/log/testapp-candidate/app.log,"STARTUP version=",,,skip]'
+          delay: 30s
+          history: 7d
+          value_type: UNSIGNED
+          tags:
+            - tag: component
+              value: lifecycle
+      tags:
+        - tag: scenario
+          value: auto-fix

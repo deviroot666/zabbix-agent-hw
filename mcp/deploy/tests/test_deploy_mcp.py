@@ -42,7 +42,7 @@ def test_deploy_current_rollback(tools):
     assert rb["action"] == "rollback" and rb["to"] == "v1"
 
 
-@pytest.mark.parametrize("bad", ["v3", "latest", "v1;id", ""])
+@pytest.mark.parametrize("bad", ["v5", "latest", "v1;id", "", "v3-fix-abcdef"])
 def test_only_allowed_versions(tools, bad):
     with pytest.raises(DeployError):
         tools.deploy(bad)

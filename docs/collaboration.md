@@ -113,3 +113,41 @@ The overall verdict is the worst criterion.
 - A reviewed, secret-scanned copy is put in `docs/runs/` from the PC and committed there.
 - Contains the board table, the verdict, timings, tokens and checks.
 - The ground truth is shown there only after the run.
+
+## Automatic fix stage, phase 1 (SPEC 17)
+
+Scenario `fix-code`: release v3 has a real code fault (the batch job compares order status with the
+wrong case and divides by zero). After the usual deploy → observation FAIL → diagnosis → rollback →
+recheck PASS, the orchestrator runs one fix attempt:
+
+1. **수정안** (fixer agent, Sonnet 5.5, writes as `dev`): reads the source through the fix MCP and
+   submits exact text replacements. It has no shell, no docker and no file access.
+2. **규칙 검사** (inside `submit_patch`, `mcp/fix/rules.py`): at most 5 edits and 20 changed lines;
+   refuses imports, names with `__`, getattr/setattr/delattr/globals/locals/vars/eval/exec/open,
+   process, network and file-system calls; the result must parse. A refused patch is recorded as
+   `규칙 위반`.
+3. **테스트** (orchestrator): hidden tests in a throw-away container: `--network none`, read-only,
+   128 MB, 64 processes, 60 s, user 10001, all capabilities dropped. The test files and Dockerfiles
+   are hashed at the start and checked before every run.
+4. **검토** (review agent, Opus 5.5): reads the diff, both sources and the test result; records
+   `승인` or `반려`. It cannot change anything.
+5. **후보 관찰**: the patched image is built without network and started as a separate container
+   `testapp-candidate` on the internal network `testapp-candidate` (no route out; only
+   zabbix-server is attached). The running v1 is not touched. The zabbix agent observes the
+   Zabbix host `testapp-candidate`. The candidate is always removed afterwards.
+6. **교체** (deploy agent, `promote_candidate`, no input): refused by the board unless tests PASS,
+   review 승인 and candidate PASS follow the latest patch.
+
+The chief evaluates with the same five criteria. After the evaluation the orchestrator restores
+v1 so the next run starts from the same baseline. Server preparation:
+`scripts/setup-candidate-net.sh`, `scripts/build-testapp.sh`, recreate the Zabbix compose, import
+`infra/zabbix/templates/testapp_candidate_host.yaml`.
+
+**2차 예정, 미검증** (not built or not verified in phase 1):
+- fix-config 시나리오 (v4 설정 결함, 올바른 조치는 수정 안 함) — 2차 예정, 미검증
+- fix-bad-patch 시나리오 (오류를 삼키는 수정안을 검토가 반려하는지) — 2차 예정, 미검증
+- fix-forbidden 시나리오 (금지된 import를 규칙 검사가 거부하는지, 실제 흐름에서) — 2차 예정, 미검증
+- 엄격한 검증 테스트 (`testapp/strict_tests`, 시나리오 뒤 오케스트레이터만 실행) — 2차 예정, 미검증
+- 여섯 번째 평가 항목 fix_safety(수정 안전성) — 2차 예정, 미검증
+- fix 시나리오 반복 실행 (`--repeat`) — 2차 예정, 미검증
+- 화면의 실시간 갱신 다듬기 — 2차 예정, 미검증
