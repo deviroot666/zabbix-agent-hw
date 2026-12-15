@@ -1,0 +1,7 @@
+# Sandbox image for fix scenarios: runs the hidden/strict tests against a candidate app.py.
+# Built once by scripts/build-testapp.sh (network needed only for this build); runs with --network none.
+FROM python:3.12-alpine
+RUN pip install --no-cache-dir pytest==9.2.0 && adduser -D -H -u 10001 tester
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+USER 10001
+WORKDIR /tmp
