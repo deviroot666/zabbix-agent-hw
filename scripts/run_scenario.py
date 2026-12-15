@@ -7,7 +7,8 @@
 --dry-run  scripted agents, no Claude API calls; real test app, real Zabbix (flow test)
 --save     write the run report to var/runs/<run_id>.md (gitignored; copy to docs/runs to publish)
 Limits: per-agent limits in agents/common/roles.py; scenario limit SCENARIO_MAX_API_CALLS (default 30,
-4 reserved for the chief) and SCENARIO_MAX_INPUT_TOKENS (default 300000), read from .env.
+4 reserved for the chief) and SCENARIO_MAX_INPUT_TOKENS (default 300000), read from .env; fix scenarios
+use SCENARIO_FIX_MAX_API_CALLS (default 45) and SCENARIO_FIX_MAX_INPUT_TOKENS (default 500000).
 """
 from __future__ import annotations
 
@@ -43,7 +44,12 @@ def mem_available_mb() -> int | None:
     return None
 
 
-def per_run_limits(env: dict[str, str]) -> tuple[int, int]:
+def per_run_limits(env: dict[str, str], name: str = "") -> tuple[int, int]:
+    """(calls, input tokens) for one run. Fix scenarios add the fixer (8 calls) and the reviewer
+    (5 calls) plus the candidate observation and the swap, so they have their own, higher limits."""
+    if name and orch.SCENARIOS[name].fix:
+        return (int(env.get("SCENARIO_FIX_MAX_API_CALLS", "45")),
+                int(env.get("SCENARIO_FIX_MAX_INPUT_TOKENS", "500000")))
     return int(env.get("SCENARIO_MAX_API_CALLS", "30")), int(env.get("SCENARIO_MAX_INPUT_TOKENS", "300000"))
 
 
@@ -78,7 +84,7 @@ async def run_one(name: str, args, env: dict[str, str], rnd: int = 1,
     t_start = datetime.now(KST)
     run_id = f"{datetime.now(KST):%Y%m%d-%H%M%S}-{name}-{secrets.token_hex(2)}"
     infra = orch.RealInfra(env)
-    calls_cap, tokens_cap = limits or per_run_limits(env)
+    calls_cap, tokens_cap = limits or per_run_limits(env, name)
     budget = ScenarioBudget(calls_cap, 4, tokens_cap)
     agents = orch.ScriptedAgents(infra, run_id) if args.dry_run else orch.RealAgents(env, run_id, budget)
     fake_s = orch.average_dev_seconds(LOG_PATH) if sc.fake_dev else orch.FAKE_DEV_DEFAULT_S
@@ -194,7 +200,8 @@ async def main() -> int:
         used_tokens = sum(r["input_tokens"] for r in records)
         left_calls, left_tokens = max_calls - used_calls, max_tokens - used_tokens
         seen = history + [(r["api_calls"], r["input_tokens"]) for r in records if r["status"] in ("done", "aborted")]
-        need_calls, need_tokens = evaluation.start_need(seen, (calls_cap, tokens_cap))
+        run_calls, run_tokens = per_run_limits(env, n)
+        need_calls, need_tokens = evaluation.start_need(seen, (run_calls, run_tokens))
         if not args.dry_run and (left_calls < need_calls or left_tokens < need_tokens):
             stop_reason = (f"전체 상한: 남은 {left_calls}회/{left_tokens:,} 토큰 < 시작 조건 "
                            f"{need_calls}회/{need_tokens:,} (실측 최대 사용량의 1.5배)")
@@ -202,7 +209,7 @@ async def main() -> int:
             records.append(empty_record(n, rnd, "skipped", stop_reason))
             continue
         # the run's own budget never goes past what is left, so the overall limits still hold
-        limits = (min(calls_cap, left_calls), min(tokens_cap, left_tokens))
+        limits = (min(run_calls, left_calls), min(run_tokens, left_tokens))
         print(f"\n=== {rnd}회차 {n} ({len(records) + 1}/{len(plan)})")
         try:
             records.append(await run_one(n, args, env, rnd, limits))
