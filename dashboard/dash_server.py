@@ -8,7 +8,7 @@ Phase 1 shows board records, the chief's verdict and the run list, and exports a
 Safety:
 - binds to 127.0.0.1 only (fixed in code); reach it through an SSH tunnel
 - GET and HEAD only; no endpoint changes anything; request bodies are never read
-- Host header must be 127.0.0.1:<port> or localhost:<port> (DNS rebinding)
+- Host header name must be 127.0.0.1 or localhost, any port (DNS rebinding; tunnels may use another port)
 - strict CSP (nothing external, no inline script), nosniff, no-store, no framing
 - static files from a fixed allow list; run ids and file names checked against fixed patterns
 - at most MAX_CONCURRENT requests at once, socket timeout per request
@@ -58,6 +58,14 @@ SECURITY_HEADERS = (
     ("Cache-Control", "no-store"),
 )
 ROUTE_BOARD = re.compile(r"/api/board/(.+)")
+# Host header: the name must be 127.0.0.1 or localhost (DNS rebinding); any port, because an SSH
+# tunnel may use another local port (e.g. -L 18765:127.0.0.1:8765)
+HOST_RE = re.compile(r"(127\.0\.0\.1|localhost)(:([0-9]{1,5}))?")
+
+
+def host_ok(header: str | None) -> bool:
+    m = HOST_RE.fullmatch((header or "").strip().lower())
+    return bool(m) and (m.group(3) is None or 1 <= int(m.group(3)) <= 65535)
 ROUTE_EXPORT = re.compile(r"/export/(.+)\.html")
 
 
@@ -163,8 +171,7 @@ def make_handler(app: App):
                 pass
 
         def _host_ok(self) -> bool:
-            host = (self.headers.get("Host") or "").strip().lower()
-            return host in {f"127.0.0.1:{app.port}", f"localhost:{app.port}"}
+            return host_ok(self.headers.get("Host"))
 
         def do_GET(self):  # noqa: N802
             if not self._host_ok():
