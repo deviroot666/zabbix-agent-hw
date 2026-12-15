@@ -83,7 +83,7 @@ function eventRow(e, isNew) {
   const ev = el("ul", "ev");
   (e.evidence || []).forEach(x => ev.appendChild(el("li", null, x)));
   if (e.evidence_cut) ev.appendChild(el("li", "muted", "…(이하 생략)"));
-  const tr = row([String(e.id), (e.ts || "").slice(11, 19) || e.ts, e.author, e.kind, badge(e.result),
+  const tr = row([String(e.id), (e.ts || "").slice(11, 19) || e.ts, e.author_label || e.author, e.kind, badge(e.result),
                   { text: e.content, cls: "pre" }, ev]);
   if (isNew) tr.className = "new";
   return tr;
@@ -126,6 +126,7 @@ async function loadBoard() {
       state.lastId = Math.max(state.lastId, e.id);
     });
     $("board-title").textContent = runId + " · " + (b.scenario || "-") + " · " + b.status + " · 기록 " + b.last_id + "건";
+    $("dry-run-banner").classList.toggle("hidden", !b.dry_run);
     $("board-empty").textContent = b.last_id === 0 ? "기록이 아직 없다." : "";
     renderVerdict(b.verdict);
     setExportLink(runId, !b.active);
@@ -145,6 +146,7 @@ function selectRun(runId, manual) {
   state.lastId = 0;
   clear($("board-rows"));
   $("board-title").textContent = runId;
+  $("dry-run-banner").classList.add("hidden");
   document.querySelectorAll("tr.clickable").forEach(tr => {
     tr.classList.toggle("selected", tr.dataset.run === runId);
   });
@@ -159,7 +161,7 @@ async function loadRuns() {
     clear(node);
     const runs = r.runs || [];
     const rows = runs.map(x => {
-      const tr = row([x.run_id, x.scenario || "-", x.started, x.last, String(x.records), badge(x.verdict),
+      const tr = row([x.run_id + (x.dry_run ? " (모의)" : ""), x.scenario || "-", x.started, x.last, String(x.records), badge(x.verdict),
                       x.rolled_back ? "함" : "안 함", badge(x.status)]);
       tr.classList.add("clickable");
       tr.dataset.run = x.run_id;

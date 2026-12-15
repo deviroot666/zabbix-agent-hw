@@ -44,3 +44,4 @@ tr.selected { background: #e8f0fd; }
 .scroll { overflow-x: auto; }
 p.summary { white-space: pre-wrap; word-break: break-word; }
 @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+.banner { margin: 6px 0 0; padding: 6px 10px; border-radius: 6px; background: var(--warn-bg); color: var(--warn-fg); font-weight: 600; }

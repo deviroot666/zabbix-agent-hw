@@ -34,6 +34,7 @@ ul.meta{padding-left:18px;margin:4px 0}ul.ev{margin:0;padding-left:16px}
 .b{display:inline-block;padding:0 6px;border-radius:8px;font-weight:600;font-size:12px;background:#eee}
 .ok{background:#d9f2df;color:#0b6b2b}.bad{background:#fbdcdc;color:#9b1111}.warn{background:#fdf0cc;color:#7a5600}
 .info{background:#dde9fb;color:#16437e}.note{color:#666;font-size:12px}
+.banner{padding:6px 10px;border-radius:6px;background:#fdf0cc;color:#7a5600;font-weight:600}
 """.strip()
 
 GOOD = {"PASS", "completed", "승인", "done"}
@@ -70,6 +71,9 @@ def render_run_html(data: dash_data.DataSource, run_id: str, generated_at: str |
     gen = generated_at or datetime.now(KST).isoformat(timespec="seconds")
     p = []
     p.append(f"<h1>시나리오 실행 {esc(run_id)}</h1>")
+    if s.get("dry_run"):
+        p.append('<p class="banner">모의 실행 (LLM 호출 없음): 대본대로 움직이는 Agent가 쓴 기록이다. '
+                 '판정은 실제 평가가 아니다.</p>')
     p.append('<ul class="meta">')
     p.append(f"<li>시나리오: {esc(s['scenario'] or '-')}</li>")
     p.append(f"<li>첫 기록 {esc(s['started'])} / 마지막 기록 {esc(s['last'])} / board 기록 {s['records']}건</li>")
@@ -85,7 +89,7 @@ def render_run_html(data: dash_data.DataSource, run_id: str, generated_at: str |
         if e.get("evidence_cut"):
             evid += "<li>…(이하 생략)</li>"
         ev_html = '<ul class="ev">' + evid + "</ul>" if evid else ""
-        p.append(f"<tr><td>{e['id']}</td><td>{esc(e['ts'][11:19] or e['ts'])}</td><td>{esc(e['author'])}</td>"
+        p.append(f"<tr><td>{e['id']}</td><td>{esc(e['ts'][11:19] or e['ts'])}</td><td>{esc(e.get('author_label') or e['author'])}</td>"
                  f"<td>{esc(e['kind'])}</td><td>{badge(e['result'])}</td><td class=\"pre\">{esc(e['content'])}</td>"
                  f"<td>{ev_html}</td></tr>")
     p.append("</tbody></table>")

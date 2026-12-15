@@ -780,7 +780,8 @@ def report_markdown(rep: RunReport, sc: Scenario, events: list[dict], budget=Non
                   f"{', '.join(d['hints']) or '없음'}) / 인용된 줄 시각 {d['cited_ts']}, 배포 {d['deploy_ts']}")
     md += ["",
           "## board 기록 (시간순)", "", "| id | 시각 | 작성자 | 종류 | 결과 | 내용 | 근거 |", "|---|---|---|---|---|---|---|"]
-    esc = lambda s: str(s).replace("|", "\\|").replace("\n", " ")
+    # agents sometimes write JSON-escaped quotes (backslash + quote) into free text: show them as plain quotes
+    esc = lambda s: str(s).replace('\\"', '"').replace("|", "\\|").replace("\n", " ")
     for e in events:
         md.append(f"| {e['id']} | {e['ts'][11:19]} | {e['author']} | {e['kind']} | {e.get('result') or ''} | "
                   f"{esc(e['content'])} | {esc('<br>'.join(e.get('evidence', [])))} |")

@@ -61,7 +61,8 @@ def text(value, limit: int = TEXT_MAX) -> str | None:
     the final cut is far shorter, so a secret split at the first cut is never shown."""
     if value is None:
         return None
-    s = mask(str(value)[:RAW_MAX])
+    # agents sometimes write JSON-escaped quotes (backslash + quote) into free text: show them as plain quotes
+    s = mask(str(value)[:RAW_MAX]).replace('\\"', '"')
     return s if len(s) <= limit else s[:limit] + " …[cut]"
 
 
@@ -125,6 +126,21 @@ def parse_jsonl(data: bytes) -> list[dict]:
     return out
 
 
+AUTHOR_KO = {"deploy": "배포", "zabbix": "Zabbix", "dev": "개발", "review": "검토", "chief": "총괄",
+             "orchestrator": "진행"}
+DRY_RUN_MARK = "[dry-run]"
+
+
+def author_label(author: str) -> str:
+    """Korean label for a known board role; unknown authors are shown as they are."""
+    return AUTHOR_KO.get(author, author)
+
+
+def is_dry_run(events: list[dict]) -> bool:
+    """Scripted (--dry-run) runs: their agents prefix every record with [dry-run]."""
+    return any(e["content"].startswith(DRY_RUN_MARK) for e in events)
+
+
 def clean_event(e: dict) -> dict:
     ev = e.get("evidence")
     ev = ev if isinstance(ev, list) else ([] if ev is None else [ev])
@@ -132,6 +148,7 @@ def clean_event(e: dict) -> dict:
         "id": as_int(e.get("id")),
         "ts": short(e.get("ts")) or "",
         "author": short(e.get("author")) or "",
+        "author_label": author_label(short(e.get("author")) or ""),
         "kind": short(e.get("kind")) or "",
         "result": short(e.get("result")),
         "content": text(e.get("content")) or "",
@@ -192,7 +209,7 @@ class DataSource:
             age = float("inf")
         active = not finished and age <= self.active_window_s
         status = "완료" if finished else ("진행 중" if active else "평가 없음")
-        return {"finished": finished, "active": active, "status": status}
+        return {"finished": finished, "active": active, "status": status, "dry_run": is_dry_run(events)}
 
     def _load(self, run_id: str) -> tuple[Path, list[dict]]:
         path = self.board_file(run_id)
