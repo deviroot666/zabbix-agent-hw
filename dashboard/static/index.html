@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Agent 협업 시연 화면</title>
+<link rel="stylesheet" href="/static/style.css">
+<script src="/static/app.js" defer></script>
+</head>
+<body>
+<header>
+  <h1>Agent 협업 시연 화면 <span class="sub">읽기 전용 · 10초마다 갱신</span></h1>
+  <p id="updated" class="muted small"></p>
+</header>
+<main>
+  <section id="panel-board" class="panel wide">
+    <div class="panel-head">
+      <h2>board 기록</h2>
+      <span id="board-title" class="muted"></span>
+      <a id="export-link" class="export hidden" href="#" download>HTML로 내보내기</a>
+    </div>
+    <div class="scroll">
+      <table class="board">
+        <thead><tr><th>id</th><th>시각</th><th>작성자</th><th>종류</th><th>결과</th><th>내용</th><th>근거</th></tr></thead>
+        <tbody id="board-rows"></tbody>
+      </table>
+    </div>
+    <p id="board-empty" class="muted"></p>
+  </section>
+
+  <section id="panel-verdict" class="panel wide">
+    <h2>총괄 판정</h2>
+    <div id="verdict"></div>
+  </section>
+
+  <section id="panel-runs" class="panel wide">
+    <h2>지난 실행 목록</h2>
+    <p class="muted small">행을 누르면 그 실행을 위에 보여 준다.</p>
+    <div id="runs"></div>
+  </section>
+</main>
+<footer class="muted small">Agent가 쓴 글은 마스킹을 거쳐 글자로만 표시한다. 시나리오 시작 등 조작은 터미널에서 한다.</footer>
+</body>
+</html>
