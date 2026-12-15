@@ -1,0 +1,110 @@
+# Zabbix 8.0 LTS (server + web-nginx + PostgreSQL + agent2)
+# 근거와 설치 직전 확인 항목: infra/zabbix/README.md
+# 메모리 상한은 임시값. 설치 후 docker stats를 보고 조정한다.
+name: zabbix
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  postgres:
+    image: postgres:${POSTGRES_TAG}
+    restart: unless-stopped
+    mem_limit: 256m
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+    # 256m 상한에 맞춘 작은 설정
+    command:
+      - postgres
+      - -c
+      - shared_buffers=64MB
+      - -c
+      - max_connections=50
+      - -c
+      - work_mem=2MB
+      - -c
+      - maintenance_work_mem=32MB
+      - -c
+      - effective_cache_size=128MB
+    volumes:
+      # postgres 18 이미지부터 볼륨 위치가 /var/lib/postgresql (PGDATA=/var/lib/postgresql/18/docker)
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [zbx]
+    logging: *logging
+
+  zabbix-server:
+    image: zabbix/zabbix-server-pgsql:${ZBX_TAG}
+    restart: unless-stopped
+    mem_limit: 384m
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DB_SERVER_HOST: postgres
+      DB_SERVER_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      ZBX_CACHESIZE: 32M
+    # 10051은 외부에 열지 않음 (zbx 네트워크 안에서만)
+    networks: [zbx]
+    logging: *logging
+
+  zabbix-web:
+    image: zabbix/zabbix-web-nginx-pgsql:${ZBX_TAG}
+    restart: unless-stopped
+    mem_limit: 256m
+    depends_on:
+      - zabbix-server
+    environment:
+      ZBX_SERVER_HOST: zabbix-server
+      DB_SERVER_HOST: postgres
+      DB_SERVER_PORT: "5432"
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB}
+      PHP_TZ: ${PHP_TZ}
+    # 초기 단계: 계정 작업(D)이 끝날 때까지 127.0.0.1에만 연다. 최종 공개는 SPEC 4절.
+    ports:
+      - "${WEB_BIND}:8080:8080"
+    networks: [zbx]
+    logging: *logging
+
+  zabbix-agent2:
+    image: zabbix/zabbix-agent2:${ZBX_TAG}
+    restart: unless-stopped
+    mem_limit: 64m
+    hostname: zabbix-agent2
+    depends_on:
+      - zabbix-server
+    environment:
+      # 웹 UI의 호스트 이름과 반드시 같아야 함 (G1 확인 항목)
+      ZBX_HOSTNAME: ${ZBX_HOSTNAME}
+      ZBX_SERVER_HOST: zabbix-server   # passive 허용 대상
+      ZBX_SERVER_ACTIVE: zabbix-server # log[] 같은 active 항목 전송 대상
+    # 호스트 로그 읽기 전용. 컨테이너 자체 /var/log를 가리지 않도록 /host/var/log에 둔다.
+    volumes:
+      - /var/log:/host/var/log:ro
+    # 호스트 adm 그룹(gid 4): /var/log/syslog 등 root:adm 640 파일 읽기용
+    group_add:
+      - "4"
+    # 10050은 외부에 열지 않음
+    networks: [zbx]
+    logging: *logging
+
+networks:
+  zbx:
+    name: zbx
+
+volumes:
+  pgdata:
