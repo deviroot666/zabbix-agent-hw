@@ -103,3 +103,14 @@ def test_board_file_location_enforced(tmp_path):
     for bad in ("", "../x", "a/b", "a b"):
         with pytest.raises(BoardError):
             board_path(bad)
+
+
+@pytest.mark.parametrize("empty", ["", " ", "none", "None", "null"])
+def test_empty_result_for_kinds_without_result(mk, empty):
+    assert mk("dev").post_event("진단", "원인", result=empty)["result"] is None
+    assert mk("orchestrator").post_event("결정", "롤백", result=empty)["result"] is None
+
+
+def test_empty_result_still_rejected_where_a_result_is_required(mk):
+    with pytest.raises(BoardError, match="result"):
+        mk("zabbix").post_event("관찰", "x", result="")

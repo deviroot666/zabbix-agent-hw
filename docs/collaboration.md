@@ -98,6 +98,7 @@ The overall verdict is the worst criterion.
 - At the end it prints the run times, waits, tokens per role and the outcome checks.
 
 **Saved run** (`--save`)
-- Written to `docs/runs/<run_id>.md`.
+- Written on the server to `var/runs/<run_id>.md` (gitignored).
+- A reviewed, secret-scanned copy is put in `docs/runs/` from the PC and committed there.
 - Contains the board table, the verdict, timings, tokens and checks.
 - The ground truth is shown there only after the run.

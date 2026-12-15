@@ -5,7 +5,7 @@
                                            [--dry-run] [--save] [--observe-max 180]
 
 --dry-run  scripted agents, no Claude API calls; real test app, real Zabbix (flow test)
---save     write the run report to docs/runs/<run_id>.md
+--save     write the run report to var/runs/<run_id>.md (gitignored; copy to docs/runs to publish)
 Limits: per-agent limits in agents/common/roles.py; scenario limit SCENARIO_MAX_API_CALLS (default 30,
 4 reserved for the chief) and SCENARIO_MAX_INPUT_TOKENS (default 300000), read from .env.
 """
@@ -29,7 +29,7 @@ from common.usage_log import UsageLog  # noqa: E402
 import orchestrator as orch  # noqa: E402
 
 KST = timezone(timedelta(hours=9))
-DOCS_RUNS = REPO_ROOT / "docs" / "runs"
+RUNS_DIR = REPO_ROOT / "var" / "runs"  # gitignored; reviewed copies go to docs/runs
 
 
 async def run_one(name: str, args, env: dict[str, str]) -> bool:
@@ -73,8 +73,8 @@ async def run_one(name: str, args, env: dict[str, str]) -> bool:
         print(f"  [{'통과' if ok else '실패'}] {n} {d}")
 
     if args.save:
-        DOCS_RUNS.mkdir(parents=True, exist_ok=True)
-        out = DOCS_RUNS / f"{run_id}.md"
+        RUNS_DIR.mkdir(mode=0o700, parents=True, exist_ok=True)
+        out = RUNS_DIR / f"{run_id}.md"
         events = orch.Board(orch.board_path(run_id), "orchestrator").read_all()
         out.write_text(orch.report_markdown(rep, sc, events, budget), encoding="utf-8")
         print(f"  저장: {out.relative_to(REPO_ROOT)}")
@@ -95,7 +95,11 @@ async def main() -> int:
     names = orch.ORDER_ALL if args.scenario == "all" else (args.scenario,)
     results = {}
     for n in names:
-        results[n] = await run_one(n, args, env)
+        try:
+            results[n] = await run_one(n, args, env)
+        except orch.StaleImages as e:
+            print(f"시작하지 않음: 테스트 앱 이미지가 현재 코드와 다릅니다. {e}", file=sys.stderr)
+            return 3
     print("\n" + json.dumps({"checks_passed": results}, ensure_ascii=False))
     return 0 if all(results.values()) else 1
 

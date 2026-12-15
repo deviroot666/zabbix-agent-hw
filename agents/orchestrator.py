@@ -72,9 +72,14 @@ ORDER_ALL = ("config", "batch", "wrong-diagnosis", "normal")
 
 
 # ---- infrastructure (real or fake in tests) ---------------------------------------------
+class StaleImages(RuntimeError):
+    pass
+
+
 class Infra(Protocol):
     deployer: Deployer
 
+    def check_images(self) -> None: ...
     def write_fault(self, fault: str) -> None: ...
     async def triggers(self) -> dict[str, tuple[int, int]]: ...
     async def sleep(self, s: float) -> None: ...
@@ -88,6 +93,12 @@ class RealInfra:
         self.deployer = Deployer()
         self.zbx = ZabbixClient(env.get("ZABBIX_URL", "http://127.0.0.1:8080/api_jsonrpc.php"),
                                 env["ZABBIX_API_TOKEN"])
+
+    def check_images(self) -> None:
+        bad = {v: x for v, x in self.deployer.image_freshness().items() if not x["fresh"]}
+        if bad:
+            detail = "; ".join(f"testapp:{v} {x['reason']} (label {str(x['commit'])[:12]})" for v, x in bad.items())
+            raise StaleImages(f"{detail}. Rebuild first: scripts/build-testapp.sh")
 
     def write_fault(self, fault: str) -> None:
         FAULT_FILE.parent.mkdir(mode=0o700, exist_ok=True)
@@ -241,6 +252,7 @@ class Orchestrator:
 
     # -- phases --
     async def setup(self) -> None:
+        self.infra.check_images()  # before touching anything: images must match the current code
         d = self.infra.deployer
         cur = d.current_version()
         if cur.get("version") != "v1" or cur.get("status") != "running":

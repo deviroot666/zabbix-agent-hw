@@ -105,3 +105,44 @@ def test_rollback_with_fresh_history_goes_to_baseline_v1(hist):
     fake = FakeDocker(running="v2")
     rec = Deployer(fake, hist, sleep=lambda s: None).rollback()
     assert rec["action"] == "rollback" and rec["from"] == "v2" and rec["to"] == "v1"
+
+
+class LabelDocker(FakeDocker):
+    def __init__(self, labels):
+        super().__init__(running="v1")
+        self.labels = labels
+
+    def __call__(self, cmd, extra_env):
+        if cmd[:3] == ["docker", "image", "inspect"] and "--format" in cmd and "Labels" in cmd[4]:
+            v = cmd[-1].split(":")[1]
+            if v not in self.labels:
+                return subprocess.CompletedProcess(cmd, 1, "", "no such image")
+            return subprocess.CompletedProcess(cmd, 0, self.labels[v] + "\n", "")
+        return super().__call__(cmd, extra_env)
+
+
+def fake_git(dirty="", changed=(), unknown=()):
+    def git(args):
+        if args[0] == "status":
+            return subprocess.CompletedProcess(args, 0, dirty, "")
+        commit = args[2]
+        code = 128 if commit in unknown else 1 if commit in changed else 0
+        return subprocess.CompletedProcess(args, code, "", "")
+    return git
+
+
+def test_image_freshness(hist):
+    d = Deployer(LabelDocker({"v1": "aaa", "v2": "bbb"}), hist, sleep=lambda s: None)
+    assert all(x["fresh"] for x in d.image_freshness(fake_git()).values())
+    out = d.image_freshness(fake_git(changed=("bbb",)))
+    assert out["v1"]["fresh"] and not out["v2"]["fresh"] and "changed" in out["v2"]["reason"]
+    out = d.image_freshness(fake_git(unknown=("aaa",)))
+    assert "unknown" in out["v1"]["reason"]
+    out = d.image_freshness(fake_git(dirty=" M testapp/app.py"))
+    assert not any(x["fresh"] for x in out.values())
+
+
+def test_image_without_label_or_missing(hist):
+    d = Deployer(LabelDocker({"v1": "<no value>"}), hist, sleep=lambda s: None)
+    out = d.image_freshness(fake_git())
+    assert out["v1"]["reason"] == "image has no commit label" and out["v2"]["reason"] == "image not built"

@@ -45,6 +45,15 @@ class DeployError(Exception):
     pass
 
 
+IMAGE_LABEL = "testapp.commit"
+IMAGE_SOURCES = ("testapp/app.py", "testapp/Dockerfile")  # what goes into the image
+
+
+def _git(args: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(["git", "-C", str(REPO_ROOT), *args], capture_output=True, text=True,
+                          timeout=30, check=False)
+
+
 def _default_runner(cmd: list[str], extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
     env = {**os.environ, **(extra_env or {})}
     return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=CMD_TIMEOUT_S, check=False)
@@ -71,6 +80,29 @@ class Deployer:
         return fault
 
     # ---- queries ------------------------------------------------------------
+    def image_freshness(self, git: Callable[[list[str]], subprocess.CompletedProcess] = _git) -> dict:
+        """Is each image built from the current code? scripts/build-testapp.sh labels images with
+        the commit they were built from. An image is fresh when the label is a known commit and
+        the image sources (app.py, Dockerfile) are unchanged between it and the working tree."""
+        dirty = git(["status", "--porcelain", "--", *IMAGE_SOURCES]).stdout.strip()
+        out = {}
+        for v in ALLOWED:
+            r = self.run(["docker", "image", "inspect", "--format",
+                          "{{index .Config.Labels \"" + IMAGE_LABEL + "\"}}", f"testapp:{v}"], None)
+            label = r.stdout.strip() if r.returncode == 0 else ""
+            if r.returncode != 0:
+                out[v] = {"commit": None, "fresh": False, "reason": "image not built"}
+            elif not label or label == "<no value>":
+                out[v] = {"commit": None, "fresh": False, "reason": "image has no commit label"}
+            elif dirty:
+                out[v] = {"commit": label, "fresh": False, "reason": "image sources have uncommitted changes"}
+            else:
+                d = git(["diff", "--quiet", label, "HEAD", "--", *IMAGE_SOURCES])
+                reason = {0: None, 1: "image sources changed since the image's commit"}.get(
+                    d.returncode, "image's commit is unknown to this repo")
+                out[v] = {"commit": label, "fresh": reason is None, "reason": reason}
+        return out
+
     def current_version(self) -> dict:
         r = self.run(["docker", "inspect", "-f", "{{.Config.Image}} {{.State.Status}}", CONTAINER], None)
         if r.returncode != 0:

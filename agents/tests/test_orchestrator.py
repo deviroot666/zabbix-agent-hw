@@ -35,6 +35,12 @@ class FakeWorld:
         raise AssertionError(cmd)
 
     # Infra protocol
+    stale = None
+
+    def check_images(self):
+        if self.stale:
+            raise orch.StaleImages(self.stale)
+
     def write_fault(self, fault):
         self.fault = fault
 
@@ -145,3 +151,13 @@ def test_budget_exhaustion_aborts_restores_v1_and_still_evaluates(world):
     decisions = [e["content"] for e in events if e["kind"] == "결정"]
     assert any("중단" in d for d in decisions) and any("v1로 직접 복구" in d for d in decisions)
     assert agents.tasks[-1][0] == "chief" and events[-1]["kind"] == "평가"
+
+
+def test_stale_images_stop_before_anything_happens(world):
+    world.stale = "testapp:v2 image sources changed since the image's commit"
+    agents = Recording(world, "t-stale")
+    o = orch.Orchestrator(orch.SCENARIOS["config"], "t-stale", world, agents, quiet_s=0, log=lambda *a: None)
+    with pytest.raises(orch.StaleImages):
+        asyncio.run(o.run())
+    assert agents.tasks == [] and world.fault is None and world.running == "v1"
+    assert o.board.read_all() == []

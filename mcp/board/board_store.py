@@ -112,6 +112,8 @@ class Board:
             raise BoardError(f"role {self.role} cannot post events")
         if kind != allowed:
             raise BoardError(f"role {self.role} may post only kind '{allowed}'")
+        if RESULTS[kind] == {None} and (result is None or str(result).strip().lower() in ("", "none", "null")):
+            result = None  # kinds without a result: treat an empty value as "no result"
         if result not in RESULTS[kind]:
             ok = sorted(r for r in RESULTS[kind] if r) or ["(none)"]
             raise BoardError(f"result for '{kind}' must be one of {', '.join(ok)}")
